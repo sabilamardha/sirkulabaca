@@ -1,60 +1,134 @@
 <script setup>
-import { computed, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { RouterLink } from 'vue-router';
+import { ambilBuku, bukuSaya } from '../api/buku.js';
+import { ajukanTukar, pertukaranSaya, ubahPertukaran } from '../api/pertukaran.js';
+import { ambilBookPoint } from '../api/bookPoint.js';
+import { sudahLogin, penggunaSaatIni } from '../stores/auth.js';
 
-const cariIngin = ref('');
-const pesanStatus = ref('');
+const cari = ref('');
+const daftarBuku = ref([]);
+const sedangMuat = ref(true);
+const pesanError = ref('');
+const pesanSukses = ref('');
 
-const bukuDitawarkan = ref([
-  {
-    id: 101,
-    judul: 'Filosofi Teras',
-    kondisi: 'Baik',
-    mencari: 'Buku sejarah atau esai sosial',
-    pemilik: 'Nadia R.',
-    status: 'Tersedia',
-  },
-  {
-    id: 102,
-    judul: 'Desain Produk Digital',
-    kondisi: 'Sangat Layak',
-    mencari: 'Buku manajemen atau pemasaran',
-    pemilik: 'Reza K.',
-    status: 'Tersedia',
-  },
-]);
+// Buku milikku yang boleh ditawarkan (jenis tukar, tersedia, sudah disetujui admin)
+const bukuTawaran = ref([]);
+const masuk = ref([]);
+const keluar = ref([]);
+const tabAktif = ref('masuk');
 
-const formTukar = ref({
-  judul: '',
-  kondisi: 'Sangat Layak',
-  mencari: '',
-});
+// Jendela "Ajukan Tukar"
+const bukuDiminta = ref(null);
+const pilihanSaya = ref('');
+const pesan = ref('');
+const bookPointId = ref('');
+const daftarBookPoint = ref([]);
+const sedangKirim = ref(false);
 
-const daftarTersedia = computed(() => {
-  const k = cariIngin.value.trim().toLowerCase();
-  if (!k) return bukuDitawarkan.value;
-  return bukuDitawarkan.value.filter(
-    (b) => b.judul.toLowerCase().includes(k) || b.mencari.toLowerCase().includes(k)
-  );
-});
-
-const tambahPenawaranTukar = () => {
-  if (!formTukar.value.judul.trim()) return;
-  bukuDitawarkan.value.unshift({
-    id: Date.now(),
-    judul: formTukar.value.judul.trim(),
-    kondisi: formTukar.value.kondisi,
-    mencari: formTukar.value.mencari.trim() || 'Terbuka untuk diskusi pertukaran',
-    pemilik: 'Kamu (Pengguna)',
-    status: 'Tersedia',
-  });
-  formTukar.value.judul = '';
-  formTukar.value.mencari = '';
-  pesanStatus.value = 'Buku tawaran pertukaran berhasil ditambahkan ke daftar.';
+const labelStatus = {
+  menunggu: 'Menunggu persetujuan',
+  disetujui: 'Disetujui, silakan serah terima',
+  ditolak: 'Ditolak',
+  dibatalkan: 'Dibatalkan',
+  selesai: 'Selesai',
 };
 
-const ajukanPertukaran = (item) => {
-  item.status = 'Menunggu Persetujuan';
-  pesanStatus.value = `Pengajuan tukar untuk "${item.judul}" telah dikirim ke ${item.pemilik}.`;
+const daftarPengajuan = computed(() => (tabAktif.value === 'masuk' ? masuk.value : keluar.value));
+
+let nomorMuat = 0;
+const muatBuku = async () => {
+  const saya = ++nomorMuat;
+  sedangMuat.value = true;
+  try {
+    const hasil = await ambilBuku({ tipe: 'tukar', q: cari.value, limit: 50 });
+    if (saya === nomorMuat) daftarBuku.value = hasil.data;
+  } catch (err) {
+    if (saya === nomorMuat) pesanError.value = err.message;
+  } finally {
+    if (saya === nomorMuat) sedangMuat.value = false;
+  }
+};
+
+const muatDataSaya = async () => {
+  if (!sudahLogin.value) return;
+  try {
+    const [buku, tukar] = await Promise.all([bukuSaya(), pertukaranSaya()]);
+    bukuTawaran.value = buku.filter(
+      (b) => b.tipe === 'tukar' && b.status === 'tersedia' && b.status_verifikasi === 'disetujui'
+    );
+    masuk.value = tukar.masuk;
+    keluar.value = tukar.keluar;
+  } catch (err) {
+    pesanError.value = err.message;
+  }
+};
+
+let timer;
+watch(cari, () => {
+  clearTimeout(timer);
+  timer = setTimeout(muatBuku, 300);
+});
+onUnmounted(() => clearTimeout(timer));
+
+onMounted(async () => {
+  muatBuku();
+  muatDataSaya();
+  try {
+    // hanya Book Point yang melayani titik tukar buku
+    daftarBookPoint.value = (await ambilBookPoint()).filter((b) => b.layanan.includes('Titik Tukar Buku'));
+  } catch {
+    // Book Point opsional, form tetap bisa dipakai tanpanya
+  }
+});
+
+const bukaAjukan = (buku) => {
+  pesanError.value = '';
+  pesanSukses.value = '';
+  pilihanSaya.value = bukuTawaran.value[0]?.id ?? '';
+  pesan.value = '';
+  bookPointId.value = '';
+  bukuDiminta.value = buku;
+};
+
+const kirimAjuan = async () => {
+  sedangKirim.value = true;
+  pesanError.value = '';
+  try {
+    await ajukanTukar({
+      buku_diminta_id: bukuDiminta.value.id,
+      buku_ditawarkan_id: pilihanSaya.value,
+      pesan: pesan.value,
+      book_point_id: bookPointId.value,
+    });
+    pesanSukses.value = `Pengajuan tukar untuk "${bukuDiminta.value.judul}" sudah dikirim ke ${bukuDiminta.value.penjual}.`;
+    bukuDiminta.value = null;
+    tabAktif.value = 'keluar';
+    await Promise.all([muatDataSaya(), muatBuku()]);
+  } catch (err) {
+    pesanError.value = err.message;
+  } finally {
+    sedangKirim.value = false;
+  }
+};
+
+const KONFIRMASI = {
+  tolak: 'Tolak pengajuan ini?',
+  batal: 'Batalkan pengajuan ini?',
+  selesai: 'Tandai pertukaran ini sudah selesai (buku sudah diserahterimakan)?',
+};
+
+const aksi = async (item, nama) => {
+  if (KONFIRMASI[nama] && !window.confirm(KONFIRMASI[nama])) return;
+  pesanError.value = '';
+  pesanSukses.value = '';
+  try {
+    await ubahPertukaran(item.id, nama);
+    await Promise.all([muatDataSaya(), muatBuku()]);
+  } catch (err) {
+    pesanError.value = err.message;
+    await muatDataSaya(); // data bisa saja sudah berubah di sisi lain
+  }
 };
 </script>
 
@@ -65,70 +139,143 @@ const ajukanPertukaran = (item) => {
       <p>Unggah buku yang ingin kamu tukarkan, cari buku incaran, dan ajukan pertukaran.</p>
     </div>
 
-    <p v-if="pesanStatus" class="alert-box">{{ pesanStatus }}</p>
+    <p v-if="pesanSukses" class="alert-box" role="status">{{ pesanSukses }}</p>
+    <p v-if="pesanError" class="alert-box alert-error" role="alert">{{ pesanError }}</p>
 
     <div class="tukar-grid">
-      <form class="panel-card" @submit.prevent="tambahPenawaranTukar">
-        <h2>Unggah Buku untuk Ditukar</h2>
-
-        <label>
-          Judul Buku yang Ditawarkan
-          <input v-model="formTukar.judul" type="text" required placeholder="Contoh: Atomic Habits" />
-        </label>
-
-        <label>
-          Kondisi Buku
-          <select v-model="formTukar.kondisi">
-            <option>Sangat Layak</option>
-            <option>Baik</option>
-            <option>Ada Catatan</option>
-          </select>
-        </label>
-
-        <label>
-          Buku / Topik yang Diinginkan
-          <input
-            v-model="formTukar.mencari"
-            type="text"
-            placeholder="Contoh: Novel sastra atau buku desain"
-          />
-        </label>
-
-        <button type="submit" class="btn-utama">Publikasikan Tawaran Tukar</button>
-      </form>
+      <section class="panel-card">
+        <h2>Tawarkan Bukumu</h2>
+        <p class="teks-kecil">
+          Unggah buku dengan jenis layanan <strong>Tukar</strong>. Setelah disetujui admin, bukumu
+          muncul di daftar dan bisa dipakai untuk menawar buku lain.
+        </p>
+        <RouterLink :to="{ path: '/jual-buku', query: { tipe: 'tukar' } }" class="btn-utama tautan-btn">
+          Unggah Buku untuk Ditukar
+        </RouterLink>
+        <p v-if="sudahLogin" class="teks-kecil">
+          Buku tukar yang siap kamu tawarkan: <strong>{{ bukuTawaran.length }}</strong>
+        </p>
+      </section>
 
       <section class="panel-card">
         <div class="daftar-head">
           <h2>Cari Buku yang Diinginkan</h2>
-          <input
-            v-model="cariIngin"
-            type="search"
-            placeholder="Cari judul atau buku incaran..."
-          />
+          <input v-model="cari" type="search" placeholder="Cari judul, penulis, atau pemilik..." aria-label="Cari buku tukar" />
         </div>
 
         <div class="list-tukar">
-          <p v-if="!daftarTersedia.length">Tidak ada buku yang cocok dengan pencarian.</p>
-          <article v-for="item in daftarTersedia" :key="item.id" class="tukar-item">
-            <div>
-              <strong>{{ item.judul }}</strong>
-              <p>Kondisi: {{ item.kondisi }} · Pemilik: {{ item.pemilik }}</p>
-              <small>Mencari: {{ item.mencari }}</small>
+          <p v-if="sedangMuat" class="teks-kecil">Memuat buku...</p>
+          <p v-else-if="!daftarBuku.length" class="teks-kecil">Belum ada buku tukar yang cocok.</p>
+          <article v-for="item in daftarBuku" :key="item.id" class="tukar-item">
+            <div class="tukar-info">
+              <img :src="item.foto" :alt="item.judul" class="mini-foto" />
+              <div>
+                <strong>{{ item.judul }}</strong>
+                <p>{{ item.penulis }} · Kondisi: {{ item.kondisi }}</p>
+                <small>Pemilik: {{ item.penjual }} · {{ item.lokasi }}</small>
+              </div>
             </div>
             <div class="tukar-aksi">
-              <span class="status-badge">{{ item.status }}</span>
-              <button
-                type="button"
-                class="btn-sekunder"
-                :disabled="item.status !== 'Tersedia'"
-                @click="ajukanPertukaran(item)"
-              >
-                {{ item.status === 'Tersedia' ? 'Ajukan Tukar' : 'Diajukan' }}
-              </button>
+              <span v-if="sudahLogin && item.pemilik_id === penggunaSaatIni.id" class="status-badge">Bukumu</span>
+              <RouterLink v-else-if="!sudahLogin" :to="{ name: 'login', query: { next: '/tukar-buku' } }" class="btn-sekunder tautan-btn">
+                Login untuk menukar
+              </RouterLink>
+              <button v-else type="button" class="btn-sekunder" @click="bukaAjukan(item)">Ajukan Tukar</button>
             </div>
           </article>
         </div>
       </section>
+    </div>
+
+    <section v-if="sudahLogin" class="panel-card bagian-pengajuan">
+      <div class="daftar-head">
+        <h2>Pengajuan Tukar</h2>
+        <div class="tab-row" role="tablist">
+          <button type="button" role="tab" class="tab" :class="{ aktif: tabAktif === 'masuk' }" :aria-selected="tabAktif === 'masuk'" @click="tabAktif = 'masuk'">
+            Masuk ({{ masuk.length }})
+          </button>
+          <button type="button" role="tab" class="tab" :class="{ aktif: tabAktif === 'keluar' }" :aria-selected="tabAktif === 'keluar'" @click="tabAktif = 'keluar'">
+            Saya ajukan ({{ keluar.length }})
+          </button>
+        </div>
+      </div>
+
+      <p v-if="!daftarPengajuan.length" class="teks-kecil">
+        {{ tabAktif === 'masuk' ? 'Belum ada yang mengajukan tukar untuk bukumu.' : 'Kamu belum mengajukan pertukaran.' }}
+      </p>
+
+      <div class="list-tukar">
+        <article v-for="p in daftarPengajuan" :key="p.id" class="tukar-item">
+          <div>
+            <strong>
+              <template v-if="p.peran === 'pemilik'">{{ p.peminta_nama }} menawarkan "{{ p.ditawarkan_judul }}"</template>
+              <template v-else>Kamu menawarkan "{{ p.ditawarkan_judul }}"</template>
+            </strong>
+            <p>
+              <template v-if="p.peran === 'pemilik'">untuk bukumu "{{ p.diminta_judul }}"</template>
+              <template v-else>untuk "{{ p.diminta_judul }}" milik {{ p.pemilik_nama }}</template>
+            </p>
+            <small v-if="p.pesan">Pesan: {{ p.pesan }}</small>
+            <small v-if="p.book_point_nama">Serah terima di: {{ p.book_point_nama }} ({{ p.book_point_kota }})</small>
+          </div>
+          <div class="tukar-aksi">
+            <span class="status-badge" :class="`status-${p.status}`">{{ labelStatus[p.status] }}</span>
+            <template v-if="p.status === 'menunggu' && p.peran === 'pemilik'">
+              <button type="button" class="btn-sekunder" @click="aksi(p, 'setujui')">Setujui</button>
+              <button type="button" class="btn-sekunder btn-bahaya" @click="aksi(p, 'tolak')">Tolak</button>
+            </template>
+            <button v-if="p.status === 'menunggu' && p.peran === 'peminta'" type="button" class="btn-sekunder btn-bahaya" @click="aksi(p, 'batal')">
+              Batalkan
+            </button>
+            <template v-if="p.status === 'disetujui'">
+              <button type="button" class="btn-sekunder" @click="aksi(p, 'selesai')">Tandai Selesai</button>
+              <button type="button" class="btn-sekunder btn-bahaya" @click="aksi(p, 'batal')">Batalkan</button>
+            </template>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <div v-if="bukuDiminta" class="modal-backdrop" @click.self="bukuDiminta = null">
+      <form class="modal-card" @submit.prevent="kirimAjuan">
+        <button type="button" class="modal-close" aria-label="Tutup" @click="bukuDiminta = null">✕</button>
+        <h2>Ajukan Tukar</h2>
+        <p class="teks-kecil">
+          Kamu meminta <strong>{{ bukuDiminta.judul }}</strong> milik {{ bukuDiminta.penjual }}.
+        </p>
+
+        <template v-if="bukuTawaran.length">
+          <label>
+            Buku yang kamu tawarkan
+            <select v-model="pilihanSaya" required>
+              <option v-for="b in bukuTawaran" :key="b.id" :value="b.id">{{ b.judul }}</option>
+            </select>
+          </label>
+          <label v-if="daftarBookPoint.length">
+            Lokasi serah terima (opsional)
+            <select v-model="bookPointId">
+              <option value="">Belum ditentukan, atur lewat pesan</option>
+              <option v-for="bp in daftarBookPoint" :key="bp.id" :value="bp.id">{{ bp.nama }} ({{ bp.kota }})</option>
+            </select>
+          </label>
+          <label>
+            Pesan (opsional)
+            <textarea v-model="pesan" rows="3" maxlength="500" placeholder="Contoh: Boleh COD di Padang?"></textarea>
+          </label>
+          <button type="submit" class="btn-utama" :disabled="sedangKirim">
+            {{ sedangKirim ? 'Mengirim...' : 'Kirim Pengajuan' }}
+          </button>
+        </template>
+        <template v-else>
+          <p class="alert-box">
+            Kamu belum punya buku tukar yang sudah disetujui admin. Unggah dulu bukumu dengan jenis
+            layanan Tukar, lalu tunggu verifikasi.
+          </p>
+          <RouterLink :to="{ path: '/jual-buku', query: { tipe: 'tukar' } }" class="btn-utama tautan-btn">
+            Unggah Buku untuk Ditukar
+          </RouterLink>
+        </template>
+      </form>
     </div>
   </div>
 </template>
@@ -139,29 +286,44 @@ const ajukanPertukaran = (item) => {
 .page-header h1 { margin: 0 0 6px; font-size: 1.6rem; letter-spacing: -0.01em; }
 .page-header p { margin: 0; color: #6b5e53; font-size: 0.88rem; }
 .alert-box { margin: 0 0 20px; padding: 12px 16px; background: #e9f0eb; border: 1px solid #c5d6ca; border-radius: 10px; color: #263d2d; font-size: 0.86rem; }
-.tukar-grid, .donasi-grid { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 24px; align-items: start; }
+.alert-error { background: #fbe9e4; border-color: #e3b5a8; color: #8a2f18; }
+.tukar-grid { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 24px; align-items: start; }
 .panel-card { display: grid; gap: 16px; padding: 22px; background: #fffdf9; border: 1px solid #e6dccb; border-radius: 12px; }
 .panel-card h2 { margin: 0; font-size: 1.05rem; }
+.bagian-pengajuan { margin-top: 24px; }
+.teks-kecil { margin: 0; color: #6b5e53; font-size: 0.84rem; line-height: 1.5; }
 label { display: grid; gap: 6px; font-size: 0.8rem; font-weight: 600; }
-input, select { box-sizing: border-box; width: 100%; min-width: 0; padding: 10px 12px; border: 1px solid #dfd3c0; border-radius: 8px; background: #fff; color: #241e1a; font: inherit; font-size: 0.86rem; font-weight: 400; }
-input:focus-visible, select:focus-visible { outline: 2px solid #a95530; outline-offset: 1px; }
+input, select, textarea { box-sizing: border-box; width: 100%; min-width: 0; padding: 10px 12px; border: 1px solid #dfd3c0; border-radius: 8px; background: #fff; color: #241e1a; font: inherit; font-size: 0.86rem; font-weight: 400; }
+input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid #a95530; outline-offset: 1px; }
 .daftar-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
 .daftar-head input { max-width: 260px; }
-.list-tukar, .donasi-list { display: grid; }
-.tukar-item, .donasi-item { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; padding: 16px 0; border-top: 1px solid #eee6d9; font-size: 0.9rem; }
-.tukar-item:last-child, .donasi-item:last-child { padding-bottom: 0; }
-.tukar-item p, .tukar-item small, .donasi-item p, .donasi-item small { display: block; margin: 4px 0 0; color: #6b5e53; font-size: 0.8rem; }
-.donasi-item .status-teks { color: #476a54; font-weight: 600; }
+.list-tukar { display: grid; }
+.tukar-item { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; padding: 16px 0; border-top: 1px solid #eee6d9; font-size: 0.9rem; }
+.tukar-item:last-child { padding-bottom: 0; }
+.tukar-item p, .tukar-item small { display: block; margin: 4px 0 0; color: #6b5e53; font-size: 0.8rem; }
+.tukar-info { display: flex; gap: 12px; align-items: center; min-width: 0; }
+.mini-foto { width: 44px; aspect-ratio: 3 / 4; object-fit: cover; border-radius: 6px; flex: none; }
 .tukar-aksi { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .status-badge { padding: 4px 10px; border-radius: 999px; background: #e9f0eb; color: #355a43; font-size: 0.72rem; font-weight: 600; }
-.btn-utama, .btn-sage, .btn-sekunder, .btn-outline { border: 1px solid #a95530; border-radius: 8px; font: inherit; font-size: 0.82rem; font-weight: 600; cursor: pointer; }
-.btn-utama, .btn-sage { padding: 11px 16px; background: #a95530; color: #fffdf9; }
-.btn-utama:hover, .btn-sage:hover { background: #8c4424; }
-.btn-sekunder, .btn-outline { padding: 8px 14px; background: transparent; color: #a95530; }
-.btn-sekunder:hover:not(:disabled), .btn-outline:hover { background: #f6eee4; }
-.btn-sekunder:disabled { border-color: #dfd3c0; color: #8c7f73; cursor: default; }
+.status-menunggu { background: #f6ecd2; color: #7a5a12; }
+.status-ditolak, .status-dibatalkan { background: #f6dcd5; color: #8a2f18; }
+.btn-utama, .btn-sekunder { border: 1px solid #a95530; border-radius: 8px; font: inherit; font-size: 0.82rem; font-weight: 600; cursor: pointer; }
+.btn-utama { padding: 11px 16px; background: #a95530; color: #fffdf9; }
+.btn-utama:hover { background: #8c4424; }
+.btn-utama:disabled { opacity: 0.6; cursor: wait; }
+.btn-sekunder { padding: 8px 14px; background: transparent; color: #a95530; }
+.btn-sekunder:hover { background: #f6eee4; }
+.btn-bahaya { border-color: #c98b7a; color: #8a2f18; }
+.tautan-btn { display: inline-block; text-align: center; text-decoration: none; }
+.tab-row { display: flex; gap: 6px; }
+.tab { padding: 7px 14px; border: 1px solid #dfd3c0; border-radius: 999px; background: #fff; font: inherit; font-size: 0.8rem; cursor: pointer; }
+.tab.aktif { background: #a95530; border-color: #a95530; color: #fffdf9; font-weight: 600; }
+.modal-backdrop { position: fixed; inset: 0; background: rgba(36, 30, 26, 0.5); display: grid; place-items: center; padding: 16px; z-index: 40; }
+.modal-card { position: relative; display: grid; gap: 14px; background: #fffdf9; border-radius: 16px; max-width: 460px; width: 100%; max-height: 90vh; overflow-y: auto; padding: 24px; }
+.modal-card h2 { margin: 0; font-size: 1.15rem; padding-right: 32px; }
+.modal-close { position: absolute; top: 12px; right: 12px; width: 32px; height: 32px; border: 0; border-radius: 50%; background: #f3ece1; cursor: pointer; }
 @media (max-width: 860px) {
-  .tukar-grid, .donasi-grid { grid-template-columns: minmax(0, 1fr); }
+  .tukar-grid { grid-template-columns: minmax(0, 1fr); }
   .daftar-head input { max-width: none; }
 }
 </style>

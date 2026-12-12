@@ -1,17 +1,10 @@
 <script setup>
+import { labelHarga } from '../api/buku.js';
+
 defineProps({
   buku: { type: Object, required: true },
 });
 defineEmits(['pilih']);
-
-const formatRupiah = (angka) =>
-  Number(angka)
-    ? new Intl.NumberFormat('id-ID', {
-        style: 'currency',
-        currency: 'IDR',
-        maximumFractionDigits: 0,
-      }).format(angka)
-    : 'Gratis / Donasi';
 </script>
 
 <template>
@@ -22,7 +15,7 @@ const formatRupiah = (angka) =>
     </span>
     <span class="info">
       <span class="judul">{{ buku.judul }}</span>
-      <span class="harga">{{ formatRupiah(buku.harga) }}</span>
+      <span class="harga">{{ labelHarga(buku) }}</span>
       <span class="penjual">{{ buku.penjual }} · {{ buku.lokasi }}</span>
     </span>
   </button>

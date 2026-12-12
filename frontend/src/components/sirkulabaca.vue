@@ -1,6 +1,13 @@
 <script setup>
-import { RouterLink } from 'vue-router';
+import { RouterLink, useRouter } from 'vue-router';
+import { sudahLogin, penggunaSaatIni, adalahAdmin, logout } from '../stores/auth.js';
 import logoSirkula from '../assets/logo-sirkulabaca.jpg';
+
+const router = useRouter();
+const keluar = () => {
+  logout();
+  router.push('/');
+};
 </script>
 
 <template>
@@ -16,12 +23,22 @@ import logoSirkula from '../assets/logo-sirkulabaca.jpg';
       <nav class="nav-links" aria-label="Navigasi Utama">
         <RouterLink to="/" class="nav-link">Beranda</RouterLink>
         <RouterLink to="/jelajahi" class="nav-link">Jelajahi Buku</RouterLink>
+        <RouterLink to="/jual-buku" class="nav-link">Jual Buku</RouterLink>
         <RouterLink to="/tukar-buku" class="nav-link">Tukar Buku</RouterLink>
         <RouterLink to="/donasi" class="nav-link">Donasi</RouterLink>
         <RouterLink to="/book-point" class="nav-link">Book Point</RouterLink>
       </nav>
 
-      <RouterLink to="/login" class="btn-login">Login</RouterLink>
+      <div v-if="sudahLogin" class="akun-area">
+        <RouterLink to="/pesanan" class="akun-tautan">Pesanan</RouterLink>
+        <RouterLink v-if="adalahAdmin" to="/admin" class="akun-tautan">Admin</RouterLink>
+        <RouterLink to="/dashboard" class="akun-nama">
+          {{ penggunaSaatIni.nama }}
+          <span class="akun-poin">{{ penggunaSaatIni.poin }} poin</span>
+        </RouterLink>
+        <button type="button" class="btn-login" @click="keluar">Logout</button>
+      </div>
+      <RouterLink v-else to="/login" class="btn-login">Login</RouterLink>
     </div>
   </header>
 </template>
@@ -108,5 +125,43 @@ import logoSirkula from '../assets/logo-sirkulabaca.jpg';
 
 .btn-login:hover {
   background: #a95530;
+}
+
+.akun-area {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.akun-poin {
+  margin-left: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #f8ede6;
+  color: #a95530;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.akun-tautan {
+  font-size: 0.86rem;
+  color: #241e1a;
+  text-decoration: none;
+}
+
+.akun-tautan:hover {
+  text-decoration: underline;
+}
+
+.akun-nama {
+  font-weight: 600;
+  color: #241e1a;
+  text-decoration: none;
+}
+
+.akun-area .btn-login {
+  cursor: pointer;
+  border: 0;
+  font-family: inherit;
 }
 </style>

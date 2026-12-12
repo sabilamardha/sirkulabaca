@@ -1,9 +1,9 @@
 <script setup>
-import { computed, ref } from 'vue';
+import { onMounted, ref } from 'vue';
 import { RouterLink, useRouter } from 'vue-router';
 import SearchBarBuku from '../components/SearchBarBuku.vue';
 import CardBuku from '../components/CardBuku.vue';
-import { DATA_BUKU, KATEGORI_BUKU } from '../data/bukuDummy';
+import { ambilBuku, ambilKategori } from '../api/buku.js';
 import fotoRakAsli from '../assets/rak-buku.jpg';
 
 const router = useRouter();
@@ -15,8 +15,21 @@ const layanan = [
 ];
 const layananAktif = ref(layanan[0]);
 
-const bukuPilihan = computed(() => DATA_BUKU.filter((item) => item.unggulan));
-const bukuTerbaru = computed(() => DATA_BUKU.filter((item) => item.terbaru));
+const kategoriBuku = ref([]);
+const bukuPilihan = ref([]);
+const bukuTerbaru = ref([]);
+
+// Ambil data dari API; kalau salah satu gagal, bagian lain tetap tampil
+onMounted(async () => {
+  const [kat, pilihan, terbaru] = await Promise.allSettled([
+    ambilKategori(),
+    ambilBuku({ unggulan: 'true', limit: 4 }),
+    ambilBuku({ urut: 'terbaru', limit: 4 }),
+  ]);
+  if (kat.status === 'fulfilled') kategoriBuku.value = kat.value;
+  if (pilihan.status === 'fulfilled') bukuPilihan.value = pilihan.value.data;
+  if (terbaru.status === 'fulfilled') bukuTerbaru.value = terbaru.value.data;
+});
 
 const bukaKategori = (kategori) => {
   router.push({
@@ -89,7 +102,7 @@ const bukaDetail = (buku) => {
 
         <div class="kategori-grid-modern">
           <button
-            v-for="kat in KATEGORI_BUKU"
+            v-for="kat in kategoriBuku"
             :key="kat.nama"
             type="button"
             class="kat-tile"

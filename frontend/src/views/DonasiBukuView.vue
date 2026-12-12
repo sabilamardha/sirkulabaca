@@ -1,70 +1,130 @@
 <script setup>
-import { computed, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { RouterLink } from 'vue-router';
+import { ambilBuku } from '../api/buku.js';
+import { ambilStatistikDonasi, donasiSaya, mintaDonasi, ubahDonasi } from '../api/donasi.js';
+import { ambilBookPoint } from '../api/bookPoint.js';
+import { sudahLogin, penggunaSaatIni } from '../stores/auth.js';
 
-const pesanDonasi = ref('');
-const filterStatus = ref('Semua');
+const cari = ref('');
+const daftarBuku = ref([]);
+const sedangMuat = ref(true);
+const statistik = ref({ buku_tersalurkan: 0, donatur: 0, tersedia: 0, terbaru: [] });
+const masuk = ref([]);
+const keluar = ref([]);
+const tabAktif = ref('masuk');
+const pesanError = ref('');
+const pesanSukses = ref('');
 
-const bukuDonasi = ref([
-  {
-    id: 201,
-    judul: 'Paket Bacaan Anak Nusantara (5 Buku)',
-    tujuan: 'Taman Bacaan Kampung Literasi',
-    kondisi: 'Sangat Layak',
-    status: 'Terbuka Diajukan',
-  },
-  {
-    id: 202,
-    judul: 'Modul Matematika & Logika Dasar',
-    tujuan: 'Komunitas Belajar Remaja',
-    kondisi: 'Baik',
-    status: 'Tersalurkan',
-  },
-]);
+// Jendela "Minta Buku"
+const bukuDiminta = ref(null);
+const alasan = ref('');
+const bookPointId = ref('');
+const daftarBookPoint = ref([]);
+const sedangKirim = ref(false);
 
-const formDonasi = ref({
-  judul: '',
-  jumlah: 1,
-  kondisi: 'Sangat Layak',
-  tujuan: 'Book Point Pusat Literasi',
-});
-
-const daftarFilter = ['Semua', 'Terbuka Diajukan', 'Permintaan Diterima', 'Tersalurkan'];
-
-const totalEksemplarTercatat = computed(() => {
-  return bukuDonasi.value.reduce((acc, item) => {
-    const match = String(item.judul).match(/\((\d+)\s*eks\.\)/i);
-    return acc + (match ? Number(match[1]) : 1);
-  }, 0);
-});
-
-const estimasiPoinDonasi = computed(() => totalEksemplarTercatat.value * 30);
-
-const donasiTersaring = computed(() => {
-  if (filterStatus.value === 'Semua') return bukuDonasi.value;
-  return bukuDonasi.value.filter((item) => item.status === filterStatus.value);
-});
-
-const kirimDonasi = () => {
-  if (!formDonasi.value.judul.trim()) return;
-  const jumlahEks = Math.max(1, Number(formDonasi.value.jumlah) || 1);
-  const tujuanAman = formDonasi.value.tujuan.trim() || 'Book Point Pusat Literasi';
-
-  bukuDonasi.value.unshift({
-    id: Date.now(),
-    judul: `${formDonasi.value.judul.trim()} (${jumlahEks} eks.)`,
-    tujuan: tujuanAman,
-    kondisi: formDonasi.value.kondisi,
-    status: 'Terbuka Diajukan',
-  });
-
-  formDonasi.value.judul = '';
-  formDonasi.value.jumlah = 1;
-  pesanDonasi.value = `Terima kasih! Donasi buku ke "${tujuanAman}" telah tercatat (+${jumlahEks * 30} estimasi poin).`;
+const labelStatus = {
+  menunggu: 'Menunggu persetujuan',
+  disetujui: 'Disetujui, silakan serah terima',
+  ditolak: 'Ditolak',
+  dibatalkan: 'Dibatalkan',
+  selesai: 'Tersalurkan',
 };
 
-const ajukanPermintaan = (item) => {
-  item.status = 'Permintaan Diterima';
-  pesanDonasi.value = `Permintaan untuk "${item.judul}" telah diajukan.`;
+const daftarPermintaan = computed(() => (tabAktif.value === 'masuk' ? masuk.value : keluar.value));
+
+let nomorMuat = 0;
+const muatBuku = async () => {
+  const saya = ++nomorMuat;
+  sedangMuat.value = true;
+  try {
+    const hasil = await ambilBuku({ tipe: 'donasi', q: cari.value, limit: 50 });
+    if (saya === nomorMuat) daftarBuku.value = hasil.data;
+  } catch (err) {
+    if (saya === nomorMuat) pesanError.value = err.message;
+  } finally {
+    if (saya === nomorMuat) sedangMuat.value = false;
+  }
+};
+
+const muatStatistik = async () => {
+  try {
+    statistik.value = await ambilStatistikDonasi();
+  } catch {
+    // statistik hanya pelengkap, abaikan bila gagal
+  }
+};
+
+const muatPermintaan = async () => {
+  if (!sudahLogin.value) return;
+  try {
+    const data = await donasiSaya();
+    masuk.value = data.masuk;
+    keluar.value = data.keluar;
+  } catch (err) {
+    pesanError.value = err.message;
+  }
+};
+
+const muatSemua = () => Promise.all([muatBuku(), muatStatistik(), muatPermintaan()]);
+
+let timer;
+watch(cari, () => {
+  clearTimeout(timer);
+  timer = setTimeout(muatBuku, 300);
+});
+onUnmounted(() => clearTimeout(timer));
+onMounted(async () => {
+  muatSemua();
+  try {
+    // hanya Book Point yang melayani donasi
+    daftarBookPoint.value = (await ambilBookPoint()).filter((b) => b.layanan.some((l) => l.includes('Donasi')));
+  } catch {
+    // Book Point opsional, form tetap bisa dipakai tanpanya
+  }
+});
+
+const bukaMinta = (buku) => {
+  pesanError.value = '';
+  pesanSukses.value = '';
+  alasan.value = '';
+  bookPointId.value = '';
+  bukuDiminta.value = buku;
+};
+
+const kirimPermintaan = async () => {
+  sedangKirim.value = true;
+  pesanError.value = '';
+  try {
+    await mintaDonasi({ buku_id: bukuDiminta.value.id, alasan: alasan.value, book_point_id: bookPointId.value });
+    pesanSukses.value = `Permintaan untuk "${bukuDiminta.value.judul}" sudah dikirim ke ${bukuDiminta.value.penjual}.`;
+    bukuDiminta.value = null;
+    tabAktif.value = 'keluar';
+    await muatSemua();
+  } catch (err) {
+    pesanError.value = err.message;
+  } finally {
+    sedangKirim.value = false;
+  }
+};
+
+const KONFIRMASI = {
+  tolak: 'Tolak permintaan ini?',
+  batal: 'Batalkan permintaan ini?',
+  selesai: 'Tandai donasi ini sudah tersalurkan (buku sudah diserahkan)?',
+};
+
+const aksi = async (item, nama) => {
+  if (KONFIRMASI[nama] && !window.confirm(KONFIRMASI[nama])) return;
+  pesanError.value = '';
+  pesanSukses.value = '';
+  try {
+    await ubahDonasi(item.id, nama);
+    await muatSemua();
+  } catch (err) {
+    pesanError.value = err.message;
+    await muatPermintaan();
+  }
 };
 </script>
 
@@ -75,436 +135,221 @@ const ajukanPermintaan = (item) => {
         <span class="eyebrow">GERAKAN BERBAGI BACAAN</span>
         <h1>Donasi Buku &amp; Penyaluran</h1>
         <p>
-          Donasikan buku layak baca agar terus memberi manfaat, atau ajukan kebutuhan buku untuk
-          komunitas dan pembaca.
+          Donasikan buku layak baca agar terus memberi manfaat, atau ajukan permintaan buku untuk
+          kebutuhan belajar dan komunitasmu.
         </p>
       </div>
 
       <div class="header-stats">
         <div class="stat-pill">
-          <strong>{{ bukuDonasi.length }}</strong>
-          <span>Daftar Donasi</span>
+          <strong>{{ statistik.tersedia }}</strong>
+          <span>Buku Tersedia</span>
+        </div>
+        <div class="stat-pill">
+          <strong>{{ statistik.buku_tersalurkan }}</strong>
+          <span>Buku Tersalurkan</span>
         </div>
         <div class="stat-pill aksen">
-          <strong>+{{ estimasiPoinDonasi }} pts</strong>
-          <span>Estimasi Poin</span>
+          <strong>{{ statistik.donatur }}</strong>
+          <span>Donatur</span>
         </div>
       </div>
     </div>
 
-    <p v-if="pesanDonasi" class="alert-box" role="status">{{ pesanDonasi }}</p>
+    <p v-if="pesanSukses" class="alert-box" role="status">{{ pesanSukses }}</p>
+    <p v-if="pesanError" class="alert-box alert-error" role="alert">{{ pesanError }}</p>
 
     <div class="donasi-grid">
-      <form class="panel-card" @submit.prevent="kirimDonasi">
-        <div class="panel-heading">
-          <h2>Form Donasi Buku</h2>
-          <span>Isi detail buku layak baca</span>
-        </div>
+      <aside class="kolom-kiri">
+        <section class="panel-card">
+          <h2>Donasikan Bukumu</h2>
+          <p class="teks-kecil">
+            Unggah buku dengan jenis layanan <strong>Donasi</strong>. Setelah disetujui admin, bukumu
+            bisa diminta pengguna lain. Setiap buku yang tersalurkan memberimu
+            <strong>+30 poin</strong> kontribusi.
+          </p>
+          <RouterLink :to="{ path: '/jual-buku', query: { tipe: 'donasi' } }" class="btn-utama tautan-btn">
+            Unggah Buku untuk Donasi
+          </RouterLink>
+        </section>
 
-        <label>
-          Judul / Paket Buku
-          <input
-            v-model="formDonasi.judul"
-            type="text"
-            required
-            placeholder="Contoh: Ensiklopedia Pengetahuan Umum"
-          />
-        </label>
-
-        <div class="dua-kolom">
-          <label>
-            Jumlah Eksemplar
-            <input v-model.number="formDonasi.jumlah" type="number" min="1" required />
-          </label>
-
-          <label>
-            Kondisi Buku
-            <select v-model="formDonasi.kondisi">
-              <option>Sangat Layak</option>
-              <option>Baik</option>
-            </select>
-          </label>
-        </div>
-
-        <label>
-          Titik / Sasaran Penyaluran
-          <input
-            v-model="formDonasi.tujuan"
-            type="text"
-            placeholder="Contoh: Book Point Kedai Kopi Aksara"
-          />
-        </label>
-
-        <button type="submit" class="btn-sage">Kirim Donasi Buku</button>
-      </form>
+        <section class="panel-card">
+          <h2>Informasi Penyaluran</h2>
+          <p v-if="!statistik.terbaru.length" class="teks-kecil">Belum ada buku yang tersalurkan.</p>
+          <ul v-else class="list-penyaluran">
+            <li v-for="(t, i) in statistik.terbaru" :key="i">
+              <strong>{{ t.judul }}</strong>
+              <span>Tersalurkan dari {{ t.lokasi }}</span>
+            </li>
+          </ul>
+        </section>
+      </aside>
 
       <section class="panel-card">
         <div class="daftar-head">
-          <div>
-            <h2>Daftar Donasi &amp; Informasi Penyaluran</h2>
-            <span>{{ donasiTersaring.length }} item ditampilkan</span>
-          </div>
-
-          <div class="filter-chips" role="group" aria-label="Filter status donasi">
-            <button
-              v-for="st in daftarFilter"
-              :key="st"
-              type="button"
-              class="chip-btn"
-              :class="{ aktif: filterStatus === st }"
-              @click="filterStatus = st"
-            >
-              {{ st }}
-            </button>
-          </div>
+          <h2>Buku Donasi Tersedia</h2>
+          <input v-model="cari" type="search" placeholder="Cari judul, penulis, atau pemberi..." aria-label="Cari buku donasi" />
         </div>
 
-        <div v-if="donasiTersaring.length" class="donasi-list">
-          <article v-for="item in donasiTersaring" :key="item.id" class="donasi-item">
-            <div class="donasi-info">
-              <div class="donasi-top">
+        <div class="list-donasi">
+          <p v-if="sedangMuat" class="teks-kecil">Memuat buku...</p>
+          <p v-else-if="!daftarBuku.length" class="teks-kecil">Belum ada buku donasi yang tersedia.</p>
+          <article v-for="item in daftarBuku" :key="item.id" class="donasi-item">
+            <div class="item-info">
+              <img :src="item.foto" :alt="item.judul" class="mini-foto" />
+              <div>
                 <strong>{{ item.judul }}</strong>
-                <span
-                  class="status-badge"
-                  :class="{
-                    tersalurkan: item.status === 'Tersalurkan',
-                    diterima: item.status === 'Permintaan Diterima',
-                  }"
-                >
-                  {{ item.status }}
-                </span>
+                <p>{{ item.penulis }} · Kondisi: {{ item.kondisi }}</p>
+                <small>Pemberi: {{ item.penjual }} · {{ item.lokasi }}</small>
               </div>
-              <p>Penyaluran: {{ item.tujuan }} · Kondisi: {{ item.kondisi }}</p>
             </div>
-
-            <button
-              v-if="item.status === 'Terbuka Diajukan'"
-              type="button"
-              class="btn-outline"
-              @click="ajukanPermintaan(item)"
-            >
-              Ajukan Buku
-            </button>
+            <div class="item-aksi">
+              <span v-if="sudahLogin && item.pemilik_id === penggunaSaatIni.id" class="status-badge">Bukumu</span>
+              <RouterLink v-else-if="!sudahLogin" :to="{ name: 'login', query: { next: '/donasi' } }" class="btn-sekunder tautan-btn">
+                Login untuk meminta
+              </RouterLink>
+              <button v-else type="button" class="btn-sekunder" @click="bukaMinta(item)">Minta Buku</button>
+            </div>
           </article>
         </div>
-
-        <p v-else class="kosong-teks">
-          Belum ada data donasi untuk filter status "{{ filterStatus }}".
-        </p>
       </section>
+    </div>
+
+    <section v-if="sudahLogin" class="panel-card bagian-permintaan">
+      <div class="daftar-head">
+        <h2>Permintaan Donasi</h2>
+        <div class="tab-row" role="tablist">
+          <button type="button" role="tab" class="tab" :class="{ aktif: tabAktif === 'masuk' }" :aria-selected="tabAktif === 'masuk'" @click="tabAktif = 'masuk'">
+            Untuk bukuku ({{ masuk.length }})
+          </button>
+          <button type="button" role="tab" class="tab" :class="{ aktif: tabAktif === 'keluar' }" :aria-selected="tabAktif === 'keluar'" @click="tabAktif = 'keluar'">
+            Saya ajukan ({{ keluar.length }})
+          </button>
+        </div>
+      </div>
+
+      <p v-if="!daftarPermintaan.length" class="teks-kecil">
+        {{ tabAktif === 'masuk' ? 'Belum ada yang meminta bukumu.' : 'Kamu belum meminta buku donasi.' }}
+      </p>
+
+      <div class="list-donasi">
+        <article v-for="d in daftarPermintaan" :key="d.id" class="donasi-item">
+          <div>
+            <strong>
+              <template v-if="d.peran === 'pemilik'">{{ d.peminta_nama }} meminta "{{ d.buku_judul }}"</template>
+              <template v-else>Kamu meminta "{{ d.buku_judul }}"</template>
+            </strong>
+            <p v-if="d.peran === 'peminta'">Pemberi: {{ d.pemilik_nama }}</p>
+            <small>Alasan: {{ d.alasan }}</small>
+            <small v-if="d.book_point_nama">Serah terima di: {{ d.book_point_nama }} ({{ d.book_point_kota }})</small>
+          </div>
+          <div class="item-aksi">
+            <span class="status-badge" :class="`status-${d.status}`">{{ labelStatus[d.status] }}</span>
+            <template v-if="d.status === 'menunggu' && d.peran === 'pemilik'">
+              <button type="button" class="btn-sekunder" @click="aksi(d, 'setujui')">Setujui</button>
+              <button type="button" class="btn-sekunder btn-bahaya" @click="aksi(d, 'tolak')">Tolak</button>
+            </template>
+            <button v-if="d.status === 'menunggu' && d.peran === 'peminta'" type="button" class="btn-sekunder btn-bahaya" @click="aksi(d, 'batal')">
+              Batalkan
+            </button>
+            <template v-if="d.status === 'disetujui'">
+              <button type="button" class="btn-sekunder" @click="aksi(d, 'selesai')">Tandai Tersalurkan</button>
+              <button type="button" class="btn-sekunder btn-bahaya" @click="aksi(d, 'batal')">Batalkan</button>
+            </template>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <div v-if="bukuDiminta" class="modal-backdrop" @click.self="bukuDiminta = null">
+      <form class="modal-card" @submit.prevent="kirimPermintaan">
+        <button type="button" class="modal-close" aria-label="Tutup" @click="bukuDiminta = null">✕</button>
+        <h2>Minta Buku Donasi</h2>
+        <p class="teks-kecil">
+          Kamu meminta <strong>{{ bukuDiminta.judul }}</strong> dari {{ bukuDiminta.penjual }}.
+        </p>
+        <label>
+          Alasan / kebutuhan
+          <textarea v-model="alasan" rows="4" required minlength="5" maxlength="500" placeholder="Contoh: Untuk koleksi taman bacaan di kampung kami."></textarea>
+        </label>
+        <label v-if="daftarBookPoint.length">
+          Lokasi serah terima (opsional)
+          <select v-model="bookPointId">
+            <option value="">Belum ditentukan</option>
+            <option v-for="bp in daftarBookPoint" :key="bp.id" :value="bp.id">{{ bp.nama }} ({{ bp.kota }})</option>
+          </select>
+        </label>
+        <button type="submit" class="btn-utama" :disabled="sedangKirim">
+          {{ sedangKirim ? 'Mengirim...' : 'Kirim Permintaan' }}
+        </button>
+      </form>
     </div>
   </div>
 </template>
 
 <style scoped>
-.container {
-  max-width: 1180px;
-  margin: 0 auto;
-  padding: 36px 20px 68px;
-  color: var(--teks-utama, #241e1a);
-}
+.container { max-width: 1180px; margin: 0 auto; padding: 36px 20px 68px; color: var(--teks-utama, #241e1a); }
+.page-header { display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; flex-wrap: wrap; margin-bottom: 24px; padding-bottom: 20px; border-bottom: 1px solid var(--garis, #e6dccb); }
+.eyebrow { display: block; font-size: 0.68rem; font-weight: 600; letter-spacing: 0.16em; color: #a95530; margin-bottom: 6px; }
+.page-header h1 { margin: 0 0 6px; font-family: var(--font-serif, 'Newsreader', Georgia, serif); font-size: clamp(1.6rem, 2.5vw, 2.05rem); font-weight: 500; letter-spacing: -0.01em; line-height: 1.18; }
+.page-header p { margin: 0; color: var(--teks-sekunder, #6b5e53); font-size: 0.88rem; line-height: 1.55; max-width: 540px; }
+.header-stats { display: flex; gap: 10px; flex-wrap: wrap; }
+.stat-pill { background: var(--bg-kartu, #fffdf9); border: 1px solid var(--garis, #e6dccb); border-radius: 10px; padding: 10px 14px; display: flex; flex-direction: column; gap: 2px; }
+.stat-pill.aksen { background: #f8ede6; border-color: #e6cbb9; }
+.stat-pill strong { font-family: var(--font-serif, 'Newsreader', Georgia, serif); font-size: 1.05rem; font-weight: 600; color: #a95530; }
+.stat-pill span { font-size: 0.72rem; color: var(--teks-sekunder, #6b5e53); }
 
-.page-header {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 20px;
-  flex-wrap: wrap;
-  margin-bottom: 24px;
-  padding-bottom: 20px;
-  border-bottom: 1px solid var(--garis, #e6dccb);
-}
+.alert-box { margin: 0 0 20px; padding: 12px 16px; background: #e9f0eb; border: 1px solid #c5d6ca; border-radius: 10px; color: #263d2d; font-size: 0.86rem; }
+.alert-error { background: #fbe9e4; border-color: #e3b5a8; color: #8a2f18; }
 
-.eyebrow {
-  display: block;
-  font-size: 0.68rem;
-  font-weight: 600;
-  letter-spacing: 0.16em;
-  color: #a95530;
-  margin-bottom: 6px;
-}
+.donasi-grid { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 24px; align-items: start; }
+.kolom-kiri { display: grid; gap: 24px; }
+.panel-card { display: grid; gap: 16px; padding: 22px; background: #fffdf9; border: 1px solid #e6dccb; border-radius: 12px; }
+.panel-card h2 { margin: 0; font-size: 1.05rem; }
+.bagian-permintaan { margin-top: 24px; }
+.teks-kecil { margin: 0; color: #6b5e53; font-size: 0.84rem; line-height: 1.5; }
+.list-penyaluran { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+.list-penyaluran li { display: grid; gap: 2px; font-size: 0.86rem; }
+.list-penyaluran span { color: #6b5e53; font-size: 0.78rem; }
 
-.page-header h1 {
-  margin: 0 0 6px;
-  font-family: var(--font-serif, 'Newsreader', Georgia, serif);
-  font-size: clamp(1.6rem, 2.5vw, 2.05rem);
-  font-weight: 500;
-  letter-spacing: -0.01em;
-  line-height: 1.18;
-}
+label { display: grid; gap: 6px; font-size: 0.8rem; font-weight: 600; }
+input, select, textarea { box-sizing: border-box; width: 100%; min-width: 0; padding: 10px 12px; border: 1px solid #dfd3c0; border-radius: 8px; background: #fff; color: #241e1a; font: inherit; font-size: 0.86rem; font-weight: 400; }
+input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid #a95530; outline-offset: 1px; }
+.daftar-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
+.daftar-head input { max-width: 260px; }
 
-.page-header p {
-  margin: 0;
-  color: var(--teks-sekunder, #6b5e53);
-  font-size: 0.88rem;
-  line-height: 1.55;
-  max-width: 540px;
-}
+.list-donasi { display: grid; }
+.donasi-item { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; padding: 16px 0; border-top: 1px solid #eee6d9; font-size: 0.9rem; }
+.donasi-item:last-child { padding-bottom: 0; }
+.donasi-item p, .donasi-item small { display: block; margin: 4px 0 0; color: #6b5e53; font-size: 0.8rem; }
+.item-info { display: flex; gap: 12px; align-items: center; min-width: 0; }
+.mini-foto { width: 44px; aspect-ratio: 3 / 4; object-fit: cover; border-radius: 6px; flex: none; }
+.item-aksi { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 
-.header-stats {
-  display: flex;
-  gap: 10px;
-  flex-wrap: wrap;
-}
+.status-badge { padding: 4px 10px; border-radius: 999px; background: #e9f0eb; color: #355a43; font-size: 0.72rem; font-weight: 600; }
+.status-menunggu { background: #f6ecd2; color: #7a5a12; }
+.status-ditolak, .status-dibatalkan { background: #f6dcd5; color: #8a2f18; }
 
-.stat-pill {
-  background: var(--bg-kartu, #fffdf9);
-  border: 1px solid var(--garis, #e6dccb);
-  border-radius: 10px;
-  padding: 10px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
+.btn-utama, .btn-sekunder { border: 1px solid #a95530; border-radius: 8px; font: inherit; font-size: 0.82rem; font-weight: 600; cursor: pointer; }
+.btn-utama { padding: 11px 16px; background: #a95530; color: #fffdf9; }
+.btn-utama:hover { background: #8c4424; }
+.btn-utama:disabled { opacity: 0.6; cursor: wait; }
+.btn-sekunder { padding: 8px 14px; background: transparent; color: #a95530; }
+.btn-sekunder:hover { background: #f6eee4; }
+.btn-bahaya { border-color: #c98b7a; color: #8a2f18; }
+.tautan-btn { display: inline-block; text-align: center; text-decoration: none; }
 
-.stat-pill.aksen {
-  background: #f8ede6;
-  border-color: #e6cbb9;
-}
+.tab-row { display: flex; gap: 6px; flex-wrap: wrap; }
+.tab { padding: 7px 14px; border: 1px solid #dfd3c0; border-radius: 999px; background: #fff; font: inherit; font-size: 0.8rem; cursor: pointer; }
+.tab.aktif { background: #a95530; border-color: #a95530; color: #fffdf9; font-weight: 600; }
 
-.stat-pill strong {
-  font-family: var(--font-serif, 'Newsreader', Georgia, serif);
-  font-size: 1.05rem;
-  font-weight: 600;
-  color: #a95530;
-}
-
-.stat-pill span {
-  font-size: 0.72rem;
-  color: var(--teks-sekunder, #6b5e53);
-}
-
-.alert-box {
-  margin: 0 0 20px;
-  padding: 12px 16px;
-  background: #e9f0eb;
-  border: 1px solid #c5d6ca;
-  border-radius: 10px;
-  color: #263d2d;
-  font-size: 0.86rem;
-  font-weight: 500;
-}
-
-.donasi-grid {
-  display: grid;
-  grid-template-columns: 350px minmax(0, 1fr);
-  gap: 24px;
-  align-items: start;
-}
-
-.panel-card {
-  display: grid;
-  gap: 16px;
-  padding: 22px;
-  background: var(--bg-kartu, #fffdf9);
-  border: 1px solid var(--garis, #e6dccb);
-  border-radius: 14px;
-  box-shadow: 0 8px 22px rgba(36, 30, 26, 0.04);
-}
-
-.panel-heading h2,
-.daftar-head h2 {
-  margin: 0 0 2px;
-  font-family: var(--font-serif, 'Newsreader', Georgia, serif);
-  font-size: 1.12rem;
-  font-weight: 500;
-}
-
-.panel-heading span,
-.daftar-head span {
-  font-size: 0.75rem;
-  color: var(--teks-sekunder, #6b5e53);
-}
-
-.dua-kolom {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-}
-
-label {
-  display: grid;
-  gap: 6px;
-  font-size: 0.8rem;
-  font-weight: 600;
-  color: var(--teks-utama, #241e1a);
-}
-
-input,
-select {
-  box-sizing: border-box;
-  width: 100%;
-  min-width: 0;
-  padding: 10px 12px;
-  border: 1px solid #dfd3c0;
-  border-radius: 8px;
-  background: #fff;
-  color: #241e1a;
-  font: inherit;
-  font-size: 0.86rem;
-  font-weight: 400;
-}
-
-input:focus-visible,
-select:focus-visible {
-  outline: 2px solid #a95530;
-  outline-offset: 1px;
-}
-
-.daftar-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  flex-wrap: wrap;
-  gap: 12px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid #eee6d9;
-}
-
-.filter-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.chip-btn {
-  padding: 5px 11px;
-  border-radius: 999px;
-  border: 1px solid var(--garis, #e3dcd1);
-  background: var(--bg-krem, #f5efe6);
-  color: var(--teks-sekunder, #6b5e53);
-  font-size: 0.72rem;
-  font-weight: 500;
-  cursor: pointer;
-  transition: all 0.18s ease;
-}
-
-.chip-btn:hover {
-  border-color: #a95530;
-  color: var(--teks-utama, #241e1a);
-}
-
-.chip-btn.aktif {
-  background: #a95530;
-  border-color: #a95530;
-  color: #fffdf9;
-  font-weight: 600;
-}
-
-.donasi-list {
-  display: grid;
-}
-
-.donasi-item {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 14px;
-  padding: 16px 0;
-  border-top: 1px solid #eee6d9;
-  font-size: 0.9rem;
-}
-
-.donasi-item:first-child {
-  border-top: 0;
-  padding-top: 4px;
-}
-
-.donasi-item:last-child {
-  padding-bottom: 0;
-}
-
-.donasi-info {
-  flex: 1 1 240px;
-}
-
-.donasi-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.donasi-info strong {
-  font-size: 0.92rem;
-  color: var(--teks-utama, #241e1a);
-}
-
-.donasi-info p {
-  display: block;
-  margin: 5px 0 0;
-  color: #6b5e53;
-  font-size: 0.8rem;
-}
-
-.status-badge {
-  padding: 4px 10px;
-  border-radius: 999px;
-  background: #f5ede3;
-  color: #8c4424;
-  font-size: 0.72rem;
-  font-weight: 600;
-}
-
-.status-badge.diterima {
-  background: #fdf2e6;
-  color: #9a531e;
-}
-
-.status-badge.tersalurkan {
-  background: #e9f0eb;
-  color: #355a43;
-}
-
-.btn-sage,
-.btn-outline {
-  border: 1px solid #a95530;
-  border-radius: 8px;
-  font: inherit;
-  font-size: 0.82rem;
-  font-weight: 600;
-  cursor: pointer;
-  transition: all 0.18s ease;
-}
-
-.btn-sage {
-  padding: 11px 16px;
-  background: #a95530;
-  color: #fffdf9;
-}
-
-.btn-sage:hover {
-  background: #8c4424;
-}
-
-.btn-outline {
-  padding: 8px 14px;
-  background: transparent;
-  color: #a95530;
-}
-
-.btn-outline:hover {
-  background: #f6eee4;
-}
-
-.kosong-teks {
-  margin: 0;
-  padding: 18px 0;
-  font-size: 0.84rem;
-  color: var(--teks-sekunder, #6b5e53);
-}
+.modal-backdrop { position: fixed; inset: 0; background: rgba(36, 30, 26, 0.5); display: grid; place-items: center; padding: 16px; z-index: 40; }
+.modal-card { position: relative; display: grid; gap: 14px; background: #fffdf9; border-radius: 16px; max-width: 460px; width: 100%; max-height: 90vh; overflow-y: auto; padding: 24px; }
+.modal-card h2 { margin: 0; font-size: 1.15rem; padding-right: 32px; }
+.modal-close { position: absolute; top: 12px; right: 12px; width: 32px; height: 32px; border: 0; border-radius: 50%; background: #f3ece1; cursor: pointer; }
 
 @media (max-width: 860px) {
-  .donasi-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-@media (max-width: 520px) {
-  .dua-kolom {
-    grid-template-columns: minmax(0, 1fr);
-  }
+  .donasi-grid { grid-template-columns: minmax(0, 1fr); }
+  .daftar-head input { max-width: none; }
 }
 </style>

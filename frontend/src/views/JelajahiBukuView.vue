@@ -1,11 +1,15 @@
 <script setup>
-import { computed, ref, watch } from 'vue';
-import { useRoute } from 'vue-router';
+import { onMounted, onUnmounted, ref, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 import CardBuku from '../components/CardBuku.vue';
 import FilterMarketplace from '../components/FilterMarketplace.vue';
-import { DATA_BUKU, KATEGORI_BUKU } from '../data/bukuDummy';
+import { ambilBuku, ambilKategori, ambilOpsi, labelHarga } from '../api/buku.js';
+import { ajukanBeli } from '../api/transaksi.js';
+import { ambilBookPoint } from '../api/bookPoint.js';
+import { sudahLogin, penggunaSaatIni } from '../stores/auth.js';
 
 const route = useRoute();
+const router = useRouter();
 
 const buatFilterAwal = () => ({
   q: typeof route.query.q === 'string' ? route.query.q : '',
@@ -19,6 +23,47 @@ const filter = ref(buatFilterAwal());
 const bukuTerpilih = ref(null);
 const pesanAksi = ref('');
 
+// Pembelian
+const bookPointId = ref('');
+const daftarBookPoint = ref([]);
+const sedangKirim = ref(false);
+const galatModal = ref('');
+
+// Data dari API
+const hasilBuku = ref([]);
+const sedangMuat = ref(true);
+const galat = ref('');
+const namaKategori = ref([]);
+const daftarKondisi = ref([]);
+const daftarLokasi = ref([]);
+
+// Penanda request terbaru: hasil request lama diabaikan supaya tampilan tidak tertukar
+let nomorMuat = 0;
+const muatBuku = async () => {
+  const saya = ++nomorMuat;
+  sedangMuat.value = true;
+  galat.value = '';
+  try {
+    const hasil = await ambilBuku({ ...filter.value, limit: 50 });
+    if (saya === nomorMuat) hasilBuku.value = hasil.data;
+  } catch (err) {
+    if (saya === nomorMuat) galat.value = err.message;
+  } finally {
+    if (saya === nomorMuat) sedangMuat.value = false;
+  }
+};
+
+// Tunggu 300 ms setelah berhenti mengetik, baru cari ke server
+let timer;
+watch(
+  filter,
+  () => {
+    clearTimeout(timer);
+    timer = setTimeout(muatBuku, 300);
+  },
+  { deep: true }
+);
+
 watch(
   () => route.query,
   (q) => {
@@ -30,51 +75,58 @@ watch(
   }
 );
 
-const namaKategori = computed(() => KATEGORI_BUKU.map((k) => k.nama));
-const daftarKondisi = computed(() => [...new Set(DATA_BUKU.map((b) => b.kondisi))]);
-const daftarLokasi = computed(() => [...new Set(DATA_BUKU.map((b) => b.lokasi))]);
-
-const hasilBuku = computed(() => {
-  const kata = filter.value.q.trim().toLowerCase();
-  const maxHarga = filter.value.hargaMaks === '' ? null : Number(filter.value.hargaMaks);
-
-  return DATA_BUKU.filter((buku) => {
-    const cocokKata =
-      !kata ||
-      buku.judul.toLowerCase().includes(kata) ||
-      buku.penulis.toLowerCase().includes(kata) ||
-      buku.penjual.toLowerCase().includes(kata);
-
-    const cocokKategori = !filter.value.kategori || buku.kategori === filter.value.kategori;
-    const cocokKondisi = !filter.value.kondisi || buku.kondisi === filter.value.kondisi;
-    const cocokLokasi = !filter.value.lokasi || buku.lokasi === filter.value.lokasi;
-    const cocokHarga = maxHarga === null || Number(buku.harga) <= maxHarga;
-
-    return cocokKata && cocokKategori && cocokKondisi && cocokLokasi && cocokHarga;
-  });
+onMounted(async () => {
+  muatBuku();
+  ambilBookPoint()
+    .then((semua) => {
+      // untuk jual beli hanya Book Point yang melayani pengambilan/COD
+      daftarBookPoint.value = semua.filter((b) => b.layanan.includes('Pengambilan COD'));
+    })
+    .catch(() => {}); // opsional, abaikan bila gagal
+  const [kat, opsi] = await Promise.allSettled([ambilKategori(), ambilOpsi()]);
+  if (kat.status === 'fulfilled') namaKategori.value = kat.value.map((k) => k.nama);
+  if (opsi.status === 'fulfilled') {
+    daftarKondisi.value = opsi.value.kondisi;
+    daftarLokasi.value = opsi.value.lokasi;
+  }
 });
 
+onUnmounted(() => clearTimeout(timer));
+
 const resetFilter = () => {
-  filter.value = {
-    q: '',
-    kategori: '',
-    hargaMaks: '',
-    kondisi: '',
-    lokasi: '',
-  };
+  filter.value = { q: '', kategori: '', hargaMaks: '', kondisi: '', lokasi: '' };
 };
 
-const formatRupiah = (angka) => {
-  if (!angka || angka === 0) return 'Gratis / Donasi';
-  return new Intl.NumberFormat('id-ID', {
-    style: 'currency',
-    currency: 'IDR',
-    maximumFractionDigits: 0,
-  }).format(angka);
+const pilihBuku = (buku) => {
+  bukuTerpilih.value = buku;
+  bookPointId.value = '';
+  galatModal.value = '';
 };
 
-const ajukanMinat = (buku) => {
-  pesanAksi.value = `Permintaan untuk "${buku.judul}" (${buku.penjual}) telah dicatat sebagai simulasi alur transaksi.`;
+const teksTombol = (buku) => {
+  if (buku.tipe === 'tukar') return 'Lihat di Tukar Buku';
+  if (buku.tipe === 'donasi') return 'Lihat di Donasi';
+  return 'Ajukan Beli';
+};
+
+const aksiUtama = async (buku) => {
+  // Buku tukar & donasi diproses di halamannya masing-masing
+  if (buku.tipe === 'tukar') return router.push('/tukar-buku');
+  if (buku.tipe === 'donasi') return router.push('/donasi');
+  if (!sudahLogin.value) return router.push({ name: 'login', query: { next: '/jelajahi' } });
+
+  sedangKirim.value = true;
+  galatModal.value = '';
+  try {
+    await ajukanBeli({ buku_id: buku.id, book_point_id: bookPointId.value });
+    pesanAksi.value = `Pesanan untuk "${buku.judul}" sudah dikirim ke ${buku.penjual}. Pantau statusnya di halaman Pesanan.`;
+    bukuTerpilih.value = null;
+    await muatBuku();
+  } catch (err) {
+    galatModal.value = err.message;
+  } finally {
+    sedangKirim.value = false;
+  }
 };
 </script>
 
@@ -90,6 +142,7 @@ const ajukanMinat = (buku) => {
       </div>
 
       <p v-if="pesanAksi" class="alert-info">{{ pesanAksi }}</p>
+      <p v-if="galat" class="alert-info" role="alert">{{ galat }}</p>
 
       <div class="marketplace-layout">
         <FilterMarketplace
@@ -102,7 +155,8 @@ const ajukanMinat = (buku) => {
 
         <section class="katalog-area">
           <div class="katalog-meta">
-            <span>Menampilkan <strong>{{ hasilBuku.length }}</strong> buku</span>
+            <span v-if="sedangMuat">Memuat buku...</span>
+            <span v-else>Menampilkan <strong>{{ hasilBuku.length }}</strong> buku</span>
           </div>
 
           <div v-if="hasilBuku.length" class="buku-grid">
@@ -110,11 +164,11 @@ const ajukanMinat = (buku) => {
               v-for="buku in hasilBuku"
               :key="buku.id"
               :buku="buku"
-              @pilih="bukuTerpilih = $event"
+              @pilih="pilihBuku($event)"
             />
           </div>
 
-          <div v-else class="kosong-box">
+          <div v-else-if="!sedangMuat && !galat" class="kosong-box">
             <h3>Buku tidak ditemukan</h3>
             <p>Coba ubah kata kunci pencarian atau reset filter untuk melihat rak lengkap.</p>
             <button type="button" class="btn-utama" @click="resetFilter">Tampilkan Semua</button>
@@ -131,14 +185,33 @@ const ajukanMinat = (buku) => {
               <span class="modal-tag">{{ bukuTerpilih.kategori }} · {{ bukuTerpilih.lokasi }}</span>
               <h2>{{ bukuTerpilih.judul }}</h2>
               <p class="modal-penulis">Penulis: {{ bukuTerpilih.penulis }}</p>
-              <p class="modal-harga">{{ formatRupiah(bukuTerpilih.harga) }}</p>
+              <p class="modal-harga">{{ labelHarga(bukuTerpilih) }}</p>
               <ul class="modal-detail">
                 <li><strong>Kondisi:</strong> {{ bukuTerpilih.kondisi }}</li>
                 <li><strong>Penjual / Pemilik:</strong> {{ bukuTerpilih.penjual }}</li>
                 <li><strong>Jenis Layanan:</strong> {{ bukuTerpilih.tipe.toUpperCase() }}</li>
+                <li v-if="bukuTerpilih.deskripsi"><strong>Catatan:</strong> {{ bukuTerpilih.deskripsi }}</li>
               </ul>
-              <button type="button" class="btn-utama" @click="ajukanMinat(bukuTerpilih)">
-                Ajukan Transaksi / Minat
+              <template v-if="bukuTerpilih.tipe === 'jual' && sudahLogin && bukuTerpilih.pemilik_id !== penggunaSaatIni.id">
+                <label v-if="daftarBookPoint.length" class="modal-field">
+                  Lokasi serah terima (opsional)
+                  <select v-model="bookPointId">
+                    <option value="">Belum ditentukan</option>
+                    <option v-for="bp in daftarBookPoint" :key="bp.id" :value="bp.id">{{ bp.nama }} ({{ bp.kota }})</option>
+                  </select>
+                </label>
+                <p class="modal-catatan">Pembayaran dilakukan langsung saat serah terima. Biaya layanan platform ditampilkan di halaman Pesanan.</p>
+              </template>
+              <p v-if="galatModal" class="modal-galat" role="alert">{{ galatModal }}</p>
+              <p v-if="sudahLogin && bukuTerpilih.pemilik_id === penggunaSaatIni.id" class="modal-catatan">Ini bukumu sendiri.</p>
+              <button
+                v-else
+                type="button"
+                class="btn-utama"
+                :disabled="sedangKirim"
+                @click="aksiUtama(bukuTerpilih)"
+              >
+                {{ sedangKirim ? 'Mengirim...' : teksTombol(bukuTerpilih) }}
               </button>
             </div>
           </div>
@@ -179,4 +252,9 @@ const ajukanMinat = (buku) => {
 @media (max-width: 420px) {
   .buku-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 }
+.modal-field { display: grid; gap: 6px; margin-bottom: 12px; font-size: 0.8rem; font-weight: 600; }
+.modal-field select { padding: 9px 11px; border: 1px solid #dfd3c0; border-radius: 8px; background: #fff; font: inherit; font-size: 0.86rem; font-weight: 400; }
+.modal-catatan { margin: 0 0 12px; font-size: 0.8rem; color: #6b5e53; }
+.modal-galat { margin: 0 0 12px; padding: 9px 12px; border-radius: 8px; background: #fbe9e4; color: #8a2f18; font-size: 0.82rem; }
+.btn-utama:disabled { opacity: 0.6; cursor: wait; }
 </style>

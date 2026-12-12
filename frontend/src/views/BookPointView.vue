@@ -1,39 +1,28 @@
 <script setup>
-import { computed, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
+import { ambilBookPoint } from '../api/bookPoint.js';
 
-const titikBookPoint = [
-  {
-    id: 1,
-    nama: 'Book Point Kedai Kopi Aksara',
-    kota: 'Padang',
-    alamat: 'Jl. Khatib Sulaiman No. 24, Padang',
-    jamBuka: '09.00 – 21.00 WIB',
-    layanan: ['Titik Tukar Buku', 'Drop-off Donasi', 'Pengambilan COD'],
-  },
-  {
-    id: 2,
-    nama: 'Book Point Ruang Baca Jam Gadang',
-    kota: 'Bukittinggi',
-    alamat: 'Jl. Ahmad Yani No. 11, Bukittinggi',
-    jamBuka: '10.00 – 20.00 WIB',
-    layanan: ['Titik Tukar Buku', 'Pengambilan Donasi'],
-  },
-  {
-    id: 3,
-    nama: 'Book Point Komunitas Pustaka Payakumbuh',
-    kota: 'Payakumbuh',
-    alamat: 'Jl. Soekarno-Hatta No. 45, Payakumbuh',
-    jamBuka: '08.30 – 18.00 WIB',
-    layanan: ['Drop-off Donasi', 'Titik Tukar Buku'],
-  },
-];
-
+const titikBookPoint = ref([]);
+const sedangMuat = ref(true);
+const galat = ref('');
 const kotaDipilih = ref('Semua');
-const daftarKota = ['Semua', 'Padang', 'Bukittinggi', 'Payakumbuh'];
+
+onMounted(async () => {
+  try {
+    titikBookPoint.value = await ambilBookPoint();
+  } catch (err) {
+    galat.value = err.message;
+  } finally {
+    sedangMuat.value = false;
+  }
+});
+
+// Daftar kota dibentuk dari data, jadi otomatis ikut bertambah bila ada Book Point baru
+const daftarKota = computed(() => ['Semua', ...new Set(titikBookPoint.value.map((t) => t.kota))]);
 
 const titikTersaring = computed(() => {
-  if (kotaDipilih.value === 'Semua') return titikBookPoint;
-  return titikBookPoint.filter((item) => item.kota === kotaDipilih.value);
+  if (kotaDipilih.value === 'Semua') return titikBookPoint.value;
+  return titikBookPoint.value.filter((item) => item.kota === kotaDipilih.value);
 });
 
 const urlPeta = (point) =>
@@ -70,6 +59,10 @@ const urlPeta = (point) =>
         {{ kota }}
       </button>
     </div>
+
+    <p v-if="galat" class="pesan-status" role="alert">{{ galat }}</p>
+    <p v-else-if="sedangMuat" class="pesan-status">Memuat Book Point...</p>
+    <p v-else-if="!titikTersaring.length" class="pesan-status">Belum ada Book Point di kota ini.</p>
 
     <div class="point-grid">
       <article v-for="point in titikTersaring" :key="point.id" class="point-card">
@@ -326,5 +319,10 @@ h2 {
 
 .peta:hover {
   color: #8c4424;
+}
+.pesan-status {
+  margin: 0 0 16px;
+  font-size: 0.88rem;
+  color: var(--teks-sekunder, #6b5e53);
 }
 </style>

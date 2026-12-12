@@ -1,18 +1,42 @@
 <script setup>
-import { ref } from 'vue';
-import { RouterLink, useRouter } from 'vue-router';
+import { ref, computed } from 'vue';
+import { RouterLink, useRouter, useRoute } from 'vue-router';
+import { login, daftar } from '../stores/auth.js';
 
 const router = useRouter();
-const userName = ref('');
-const password = ref('');
-const infoLogin = ref('');
+const route = useRoute();
 
-const handleLogin = () => {
-  if (!userName.value.trim()) return;
-  infoLogin.value = `Masuk sebagai ${userName.value.trim()}. Mengalihkan ke Beranda...`;
-  setTimeout(() => {
-    router.push('/');
-  }, 700);
+const modeDaftar = ref(false);
+const nama = ref('');
+const email = ref('');
+const password = ref('');
+const pesanError = ref('');
+const sedangProses = ref(false);
+
+const judulForm = computed(() => (modeDaftar.value ? 'Sign up' : 'Sign in'));
+
+const gantiMode = () => {
+  modeDaftar.value = !modeDaftar.value;
+  pesanError.value = '';
+};
+
+const handleSubmit = async () => {
+  pesanError.value = '';
+  sedangProses.value = true;
+  try {
+    if (modeDaftar.value) {
+      await daftar({ nama: nama.value, email: email.value, password: password.value });
+    } else {
+      await login(email.value, password.value);
+    }
+    // kembali ke halaman yang tadi dituju (kalau ada), jika tidak ke Beranda
+    const tujuan = String(route.query.next ?? '');
+    router.push(tujuan.startsWith('/') && !tujuan.startsWith('//') ? tujuan : '/');
+  } catch (err) {
+    pesanError.value = err.message;
+  } finally {
+    sedangProses.value = false;
+  }
 };
 </script>
 
@@ -47,23 +71,22 @@ const handleLogin = () => {
 
       <!-- Sisi Kanan: Kartu Form Sign in -->
       <section class="login-right">
-        <form class="form-card-warm" @submit.prevent="handleLogin">
+        <form class="form-card-warm" @submit.prevent="handleSubmit">
           <div class="signin-head">
-            <h2>Sign in</h2>
+            <h2>{{ judulForm }}</h2>
             <span class="signin-underline" aria-hidden="true"></span>
           </div>
 
-          <p v-if="infoLogin" class="login-notice">{{ infoLogin }}</p>
+          <p v-if="pesanError" class="login-notice login-error" role="alert">{{ pesanError }}</p>
+
+          <div v-if="modeDaftar" class="field-group">
+            <label for="login-nama">Nama Lengkap</label>
+            <input id="login-nama" v-model="nama" type="text" required minlength="2" maxlength="100" placeholder="Nama kamu" />
+          </div>
 
           <div class="field-group">
-            <label for="login-username">User Name</label>
-            <input
-              id="login-username"
-              v-model="userName"
-              type="text"
-              required
-              placeholder="SirkulaReader"
-            />
+            <label for="login-email">Email</label>
+            <input id="login-email" v-model="email" type="email" required autocomplete="email" placeholder="nama@email.com" />
           </div>
 
           <div class="field-group">
@@ -73,11 +96,23 @@ const handleLogin = () => {
               v-model="password"
               type="password"
               required
+              :minlength="modeDaftar ? 8 : undefined"
+              :autocomplete="modeDaftar ? 'new-password' : 'current-password'"
               placeholder="••••••••••"
             />
+            <small v-if="modeDaftar" class="hint-sandi">Minimal 8 karakter.</small>
           </div>
 
-          <button type="submit" class="btn-submit-warm">Submit</button>
+          <button type="submit" class="btn-submit-warm" :disabled="sedangProses">
+            {{ sedangProses ? 'Memproses...' : 'Submit' }}
+          </button>
+
+          <p class="ganti-mode">
+            {{ modeDaftar ? 'Sudah punya akun?' : 'Belum punya akun?' }}
+            <button type="button" class="link-mode" @click="gantiMode">
+              {{ modeDaftar ? 'Masuk' : 'Daftar' }}
+            </button>
+          </p>
 
           <div class="social-row" aria-label="Tautan komunitas">
             <RouterLink to="/book-point" title="Book Point" aria-label="Book Point">
@@ -427,5 +462,39 @@ const handleLogin = () => {
     max-width: 100%;
     padding: 28px 22px;
   }
+}
+
+.login-error {
+  background: #fbe9e4;
+  border-color: #e3b5a8;
+  color: #8a2f18;
+}
+
+.hint-sandi {
+  font-size: 0.72rem;
+  color: var(--teks-utama);
+  opacity: 0.7;
+}
+
+.ganti-mode {
+  margin: 0;
+  text-align: center;
+  font-size: 0.8rem;
+}
+
+.link-mode {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  font-weight: 700;
+  color: #c86d44;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.btn-submit-warm:disabled {
+  opacity: 0.6;
+  cursor: wait;
 }
 </style>
