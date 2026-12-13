@@ -32,3 +32,5 @@ export const ambilKategori = async () => (await http('/api/kategori')).data;
 export const bukuSaya = async () => (await http('/api/buku/saya')).data.map(petakanBuku);
 export const tambahBuku = (formData) => http('/api/buku', { method: 'POST', body: formData });
 export const hapusBuku = (id) => http(`/api/buku/${id}`, { method: 'DELETE' });
+export const ubahBuku = (id, formData) =>
+  http(`/api/buku/${id}`, { method: 'PATCH', body: formData });

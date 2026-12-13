@@ -25,6 +25,21 @@ const SELECT_TRX = `
   JOIN pengguna pj ON pj.id = t.penjual_id
   LEFT JOIN book_point bp ON bp.id = t.book_point_id`;
 
+async function buatNotifikasi(k, data) {
+  await k.query(
+    `INSERT INTO notifikasi
+       (pengguna_id, judul, pesan, jenis, referensi_id, tautan)
+     VALUES ($1, $2, $3, $4, $5, $6)`,
+    [
+      data.pengguna_id,
+      data.judul,
+      data.pesan,
+      data.jenis,
+      data.referensi_id,
+      data.tautan,
+    ]
+  );
+}
 const denganPeran = (baris, idSaya) => ({
   ...baris,
   peran: baris.penjual_id === idSaya ? "penjual" : "pembeli",
@@ -71,7 +86,7 @@ router.post("/", batasBeli, async (req, res, next) => {
 
     const id = await denganTransaksi(async (k) => {
       const { rows } = await k.query(
-        "SELECT id, pemilik_id, tipe, harga, status, status_verifikasi FROM buku WHERE id = $1 FOR UPDATE",
+        "SELECT id, pemilik_id, judul, tipe, harga, status, status_verifikasi FROM buku WHERE id = $1 FOR UPDATE",
         [bukuId]
       );
       const b = rows[0];
@@ -102,6 +117,15 @@ router.post("/", batasBeli, async (req, res, next) => {
          VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
         [bukuId, req.pengguna.id, b.pemilik_id, b.harga, biaya, bookPointId]
       );
+      await buatNotifikasi(k, {
+        pengguna_id: b.pemilik_id,
+        judul: "Pesanan buku baru",
+        pesan: `Ada permintaan pembelian untuk buku "${b.judul}".`,
+        jenis: "pesanan_baru",
+        referensi_id: baru.rows[0].id,
+        tautan: "/pesanan",
+      });
+
       return baru.rows[0].id;
     });
 
@@ -132,7 +156,7 @@ async function ubahStatus(req, res, next, aturan) {
       if (!aturan.dari.includes(t.status))
         throw galat(409, "STATUS_TIDAK_COCOK", `Pesanan berstatus "${t.status}" sehingga aksi ini tidak bisa dilakukan.`);
 
-      const buku = await k.query("SELECT id, status FROM buku WHERE id = $1 FOR UPDATE", [t.buku_id]);
+      const buku = await k.query("SELECT id, judul, status FROM buku WHERE id = $1 FOR UPDATE", [t.buku_id]);
       await aturan.jalankan(k, t, buku.rows[0]);
     });
 
@@ -157,10 +181,33 @@ router.patch("/:id/setujui", (req, res, next) =>
         throw galat(409, "TIDAK_TERSEDIA", "Buku ini sudah tidak tersedia.");
       await k.query("UPDATE buku SET status = 'diproses' WHERE id = $1", [t.buku_id]);
       await setStatus(k, t.id, "disetujui");
-      await k.query(
-        "UPDATE transaksi SET status = 'ditolak' WHERE buku_id = $1 AND status = 'menunggu' AND id <> $2",
+
+      await buatNotifikasi(k, {
+        pengguna_id: t.pembeli_id,
+        judul: "Pesanan disetujui",
+        pesan: `Penjual menyetujui pembelian buku "${buku.judul}".`,
+        jenis: "pesanan_disetujui",
+        referensi_id: t.id,
+        tautan: "/pesanan",
+      });
+
+      const pesananLain = await k.query(
+        `UPDATE transaksi SET status = 'ditolak'
+         WHERE buku_id = $1 AND status = 'menunggu' AND id <> $2
+         RETURNING id, pembeli_id`,
         [t.buku_id, t.id]
       );
+
+      for (const pesanan of pesananLain.rows) {
+        await buatNotifikasi(k, {
+          pengguna_id: pesanan.pembeli_id,
+          judul: "Pesanan tidak disetujui",
+          pesan: `Buku "${buku.judul}" telah disetujui untuk pembeli lain sehingga pesanan kamu ditolak.`,
+          jenis: "pesanan_ditolak",
+          referensi_id: pesanan.id,
+          tautan: "/pesanan",
+        });
+      }
     },
   })
 );
@@ -170,7 +217,18 @@ router.patch("/:id/tolak", (req, res, next) =>
     peranBoleh: (p) => p === "penjual",
     pesanDilarang: "Hanya penjual yang bisa menolak pesanan.",
     dari: ["menunggu"],
-    jalankan: (k, t) => setStatus(k, t.id, "ditolak"),
+    async jalankan(k, t, buku) {
+      await setStatus(k, t.id, "ditolak");
+
+      await buatNotifikasi(k, {
+        pengguna_id: t.pembeli_id,
+        judul: "Pesanan ditolak",
+        pesan: `Penjual menolak permintaan pembelian buku "${buku.judul}".`,
+        jenis: "pesanan_ditolak",
+        referensi_id: t.id,
+        tautan: "/pesanan",
+      });
+    },
   })
 );
 
@@ -180,10 +238,24 @@ router.patch("/:id/batal", (req, res, next) =>
     peranBoleh: (p, status) => p === "pembeli" || status === "disetujui",
     pesanDilarang: "Kamu tidak bisa membatalkan pesanan ini.",
     dari: ["menunggu", "disetujui"],
-    async jalankan(k, t) {
+    async jalankan(k, t, buku) {
       if (t.status === "disetujui")
         await k.query("UPDATE buku SET status = 'tersedia' WHERE id = $1 AND status = 'diproses'", [t.buku_id]);
+
       await setStatus(k, t.id, "dibatalkan");
+
+      const penerima = t.pembeli_id === req.pengguna.id
+        ? t.penjual_id
+        : t.pembeli_id;
+
+      await buatNotifikasi(k, {
+        pengguna_id: penerima,
+        judul: "Pesanan dibatalkan",
+        pesan: `Pesanan buku "${buku.judul}" telah dibatalkan oleh pihak lainnya.`,
+        jenis: "pesanan_dibatalkan",
+        referensi_id: t.id,
+        tautan: "/pesanan",
+      });
     },
   })
 );
@@ -194,13 +266,25 @@ router.patch("/:id/selesai", (req, res, next) =>
     peranBoleh: () => true,
     pesanDilarang: "",
     dari: ["disetujui"],
-    async jalankan(k, t) {
+    async jalankan(k, t, buku) {
       await k.query("UPDATE buku SET status = 'selesai' WHERE id = $1", [t.buku_id]);
       await setStatus(k, t.id, "selesai");
+
       await k.query("UPDATE pengguna SET poin = poin + $1 WHERE id = ANY($2::int[])", [
         POIN_TRANSAKSI,
         [t.pembeli_id, t.penjual_id],
       ]);
+
+      for (const penggunaId of [t.pembeli_id, t.penjual_id]) {
+        await buatNotifikasi(k, {
+          pengguna_id: penggunaId,
+          judul: "Transaksi selesai",
+          pesan: `Transaksi pembelian buku "${buku.judul}" telah selesai. Kamu mendapatkan ${POIN_TRANSAKSI} poin.`,
+          jenis: "pesanan_selesai",
+          referensi_id: t.id,
+          tautan: "/pesanan",
+        });
+      }
     },
   })
 );

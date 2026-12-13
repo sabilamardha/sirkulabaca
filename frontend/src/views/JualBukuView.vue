@@ -1,16 +1,27 @@
+
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { useRoute } from 'vue-router';
-import { ambilKategori, bukuSaya, hapusBuku, labelHarga, tambahBuku } from '../api/buku.js';
+import {
+  ambilKategori,
+  bukuSaya,
+  hapusBuku,
+  labelHarga,
+  tambahBuku,
+  ubahBuku,
+} from '../api/buku.js';
 import { penggunaSaatIni } from '../stores/auth.js';
 
 const route = useRoute();
+
 const KONDISI = ['Sangat Layak', 'Baik', 'Ada Catatan'];
+
 const JENIS = [
   { nilai: 'jual', label: 'Jual' },
   { nilai: 'tukar', label: 'Tukar' },
   { nilai: 'donasi', label: 'Donasi' },
 ];
+
 const TIPE_FOTO = ['image/jpeg', 'image/png', 'image/webp'];
 const MAKS_FOTO = 2 * 1024 * 1024;
 
@@ -19,15 +30,19 @@ const form = ref({
   penulis: '',
   kategori_id: '',
   kondisi: 'Baik',
-  // /jual-buku?tipe=tukar membuka form langsung dengan jenis Tukar
-  tipe: ['jual', 'tukar', 'donasi'].includes(route.query.tipe) ? route.query.tipe : 'jual',
+  tipe: ['jual', 'tukar', 'donasi'].includes(route.query.tipe)
+    ? route.query.tipe
+    : 'jual',
   harga: '',
   lokasi: penggunaSaatIni.value?.kota ?? '',
   deskripsi: '',
 });
+
 const berkasFoto = ref(null);
 const pratinjau = ref('');
+const fotoSaatIni = ref('');
 const inputFoto = ref(null);
+const bukuDiedit = ref(null);
 
 const daftarKategori = ref([]);
 const bukuku = ref([]);
@@ -56,6 +71,7 @@ const muatBukuku = async () => {
 
 onMounted(async () => {
   muatBukuku();
+
   try {
     daftarKategori.value = await ambilKategori();
   } catch (err) {
@@ -67,13 +83,17 @@ const bersihkanPratinjau = () => {
   if (pratinjau.value) URL.revokeObjectURL(pratinjau.value);
   pratinjau.value = '';
 };
+
 onUnmounted(bersihkanPratinjau);
 
 const pilihFoto = (e) => {
   pesanError.value = '';
+
   const berkas = e.target.files?.[0];
+
   bersihkanPratinjau();
   berkasFoto.value = null;
+
   if (!berkas) return;
 
   if (!TIPE_FOTO.includes(berkas.type)) {
@@ -81,41 +101,105 @@ const pilihFoto = (e) => {
     e.target.value = '';
     return;
   }
+
   if (berkas.size > MAKS_FOTO) {
     pesanError.value = 'Ukuran foto maksimal 2 MB.';
     e.target.value = '';
     return;
   }
+
   berkasFoto.value = berkas;
   pratinjau.value = URL.createObjectURL(berkas);
 };
 
 const kosongkanForm = () => {
-  form.value = { ...form.value, judul: '', penulis: '', kategori_id: '', kondisi: 'Baik', harga: '', deskripsi: '' };
+  form.value = {
+    ...form.value,
+    judul: '',
+    penulis: '',
+    kategori_id: '',
+    kondisi: 'Baik',
+    harga: '',
+    deskripsi: '',
+  };
+
+  bukuDiedit.value = null;
+  fotoSaatIni.value = '';
   berkasFoto.value = null;
+
   bersihkanPratinjau();
+
   if (inputFoto.value) inputFoto.value.value = '';
+};
+
+const mulaiEdit = (buku) => {
+  pesanError.value = '';
+  pesanSukses.value = '';
+
+  bersihkanPratinjau();
+
+  bukuDiedit.value = buku;
+  fotoSaatIni.value = buku.foto;
+
+  berkasFoto.value = null;
+
+  if (inputFoto.value) inputFoto.value.value = '';
+
+  form.value = {
+    judul: buku.judul,
+    penulis: buku.penulis,
+    kategori_id: buku.kategori_id,
+    kondisi: buku.kondisi,
+    tipe: buku.tipe,
+    harga: buku.harga ?? '',
+    lokasi: buku.lokasi ?? '',
+    deskripsi: buku.deskripsi ?? '',
+  };
+
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+};
+
+const batalEdit = () => {
+  kosongkanForm();
+  pesanError.value = '';
+  pesanSukses.value = '';
 };
 
 const kirim = async () => {
   pesanError.value = '';
   pesanSukses.value = '';
-  if (!berkasFoto.value) {
+
+  if (!bukuDiedit.value && !berkasFoto.value) {
     pesanError.value = 'Foto buku wajib diunggah.';
     return;
   }
 
   const data = new FormData();
+
   for (const [kunci, nilai] of Object.entries(form.value)) {
     if (kunci === 'harga' && !perluHarga.value) continue;
     data.append(kunci, nilai);
   }
-  data.append('foto', berkasFoto.value);
+
+  if (berkasFoto.value) {
+    data.append('foto', berkasFoto.value);
+  }
 
   sedangKirim.value = true;
+
   try {
-    await tambahBuku(data);
-    pesanSukses.value = 'Buku berhasil diunggah dan sedang menunggu verifikasi admin.';
+    if (bukuDiedit.value) {
+      await ubahBuku(bukuDiedit.value.id, data);
+
+      pesanSukses.value =
+        'Perubahan buku berhasil disimpan dan menunggu verifikasi admin.';
+    } else {
+      await tambahBuku(data);
+
+      pesanSukses.value =
+        'Buku berhasil diunggah dan sedang menunggu verifikasi admin.';
+    }
+
     kosongkanForm();
     await muatBukuku();
   } catch (err) {
@@ -127,22 +211,30 @@ const kirim = async () => {
 
 const hapus = async (buku) => {
   if (!window.confirm(`Hapus "${buku.judul}"?`)) return;
+
   pesanError.value = '';
   pesanSukses.value = '';
+
   try {
     await hapusBuku(buku.id);
+
     bukuku.value = bukuku.value.filter((b) => b.id !== buku.id);
+
+    if (bukuDiedit.value?.id === buku.id) {
+      kosongkanForm();
+    }
   } catch (err) {
     pesanError.value = err.message;
   }
 };
 </script>
 
+
 <template>
   <div class="jual-page">
     <div class="container">
       <div class="page-header">
-        <h1>Unggah Buku</h1>
+        <h1>{{ bukuDiedit ? 'Edit Buku' : 'Unggah Buku' }}</h1>
         <p>
           Jual, tukar, atau donasikan buku yang sudah selesai kamu baca. Setiap buku diperiksa
           admin dulu sebelum tampil di katalog.
@@ -210,12 +302,38 @@ const hapus = async (buku) => {
           <div class="kolom">
             <label for="jb-foto">Foto buku (JPG/PNG/WEBP, maks. 2 MB)</label>
             <input id="jb-foto" ref="inputFoto" type="file" accept="image/jpeg,image/png,image/webp" @change="pilihFoto" />
-            <img v-if="pratinjau" :src="pratinjau" alt="Pratinjau foto buku" class="pratinjau" />
+            <img
+              v-if="pratinjau || fotoSaatIni"
+              :src="pratinjau || fotoSaatIni"
+              alt="Pratinjau foto buku"
+              class="pratinjau"
+            />
+            <p v-if="bukuDiedit" class="redup">
+              Pilih foto baru jika ingin mengganti foto buku. Kosongkan jika ingin menggunakan foto lama.
+            </p>
           </div>
 
-          <button type="submit" class="btn-utama" :disabled="sedangKirim">
-            {{ sedangKirim ? 'Mengunggah...' : 'Unggah Buku' }}
-          </button>
+          <div class="aksi-form">
+            <button type="submit" class="btn-utama" :disabled="sedangKirim">
+              {{
+                sedangKirim
+                  ? 'Menyimpan...'
+                  : bukuDiedit
+                    ? 'Simpan Perubahan'
+                    : 'Unggah Buku'
+              }}
+            </button>
+
+            <button
+              v-if="bukuDiedit"
+              type="button"
+              class="btn-batal"
+              :disabled="sedangKirim"
+              @click="batalEdit"
+            >
+              Batal
+            </button>
+          </div>
         </form>
 
         <section class="kartu daftar">
@@ -232,7 +350,20 @@ const hapus = async (buku) => {
                   {{ labelStatus[b.status_verifikasi] }}
                 </span>
               </div>
-              <button type="button" class="btn-hapus" @click="hapus(b)">Hapus</button>
+              <div class="aksi-buku">
+                <button
+                  type="button"
+                  class="btn-edit"
+                  :disabled="b.status !== 'tersedia'"
+                  @click="mulaiEdit(b)"
+                >
+                  Edit
+                </button>
+
+                <button type="button" class="btn-hapus" @click="hapus(b)">
+                  Hapus
+                </button>
+              </div>
             </li>
           </ul>
         </section>
@@ -290,4 +421,44 @@ const hapus = async (buku) => {
 .btn-hapus:hover { background: #fbe9e4; }
 
 @media (max-width: 860px) { .layout { grid-template-columns: 1fr; } }
+
+.aksi-form {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.btn-batal,
+.btn-edit {
+  background: #fff;
+  border: 1px solid #d8c8b0;
+  border-radius: 8px;
+  padding: 10px 18px;
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+  color: #5b4638;
+}
+
+.btn-batal:hover,
+.btn-edit:hover:not(:disabled) {
+  background: #f5eee4;
+}
+
+.aksi-buku {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.btn-edit:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.btn-batal:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
 </style>

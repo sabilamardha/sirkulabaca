@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue';
 import { RouterLink } from 'vue-router';
 import { transaksiSaya, ubahTransaksi } from '../api/transaksi.js';
+import { ambilUlasanBelum, kirimUlasanTransaksi } from '../api/ulasan.js';
 import fotoRakAsli from '../assets/rak-buku.jpg';
 
 const masuk = ref([]);
@@ -9,6 +10,11 @@ const keluar = ref([]);
 const tabAktif = ref('keluar');
 const sedangMuat = ref(true);
 const pesanError = ref('');
+const ulasanBelum = ref([]);
+const ulasanTerbuka = ref(null);
+const ratingDraft = ref(5);
+const komentarDraft = ref('');
+const sedangKirimUlasan = ref(false);
 
 const labelStatus = {
   menunggu: 'Menunggu persetujuan',
@@ -25,13 +31,50 @@ const daftar = computed(() => (tabAktif.value === 'masuk' ? masuk.value : keluar
 
 const muat = async () => {
   try {
-    const data = await transaksiSaya();
+    const [data, ulasan] = await Promise.all([
+      transaksiSaya(),
+      ambilUlasanBelum(),
+    ]);
+
     masuk.value = data.masuk;
     keluar.value = data.keluar;
+    ulasanBelum.value = ulasan.data.filter((item) => item.jenis === 'transaksi');
   } catch (err) {
     pesanError.value = err.message;
   } finally {
     sedangMuat.value = false;
+  }
+};
+
+const bisaDiulas = (transaksi) =>
+  transaksi.status === 'selesai' &&
+  ulasanBelum.value.some(
+    (item) => item.aktivitas_id === transaksi.id
+  );
+
+const bukaFormUlasan = (transaksi) => {
+  ulasanTerbuka.value = transaksi.id;
+  ratingDraft.value = 5;
+  komentarDraft.value = '';
+  pesanError.value = '';
+};
+
+const kirimUlasan = async (transaksi) => {
+  pesanError.value = '';
+  sedangKirimUlasan.value = true;
+
+  try {
+    await kirimUlasanTransaksi(transaksi.id, {
+      rating: ratingDraft.value,
+      komentar: komentarDraft.value,
+    });
+
+    ulasanTerbuka.value = null;
+    await muat();
+  } catch (err) {
+    pesanError.value = err.message;
+  } finally {
+    sedangKirimUlasan.value = false;
   }
 };
 onMounted(muat);
@@ -113,6 +156,55 @@ const aksi = async (item, nama) => {
               <button type="button" class="btn-sekunder btn-bahaya" @click="aksi(t, 'batal')">Batalkan</button>
             </template>
           </div>
+
+          <form
+            v-if="bisaDiulas(t) && ulasanTerbuka === t.id"
+            class="form-ulasan"
+            @submit.prevent="kirimUlasan(t)"
+          >
+            <strong>Beri ulasan untuk transaksi ini</strong>
+            <p class="teks-kecil">Bagaimana pengalamanmu bertransaksi dengan pengguna ini?</p>
+
+            <div class="pilihan-rating" aria-label="Pilih rating">
+              <button
+                v-for="nilai in [1, 2, 3, 4, 5]"
+                :key="nilai"
+                type="button"
+                class="bintang"
+                :class="{ dipilih: nilai <= ratingDraft }"
+                :aria-label="`${nilai} bintang`"
+                :aria-pressed="ratingDraft === nilai"
+                @click="ratingDraft = nilai"
+              >&#9733;</button>
+            </div>
+
+            <textarea
+              v-model="komentarDraft"
+              maxlength="1000"
+              rows="3"
+              placeholder="Tulis pengalamanmu (opsional, maksimal 1.000 karakter)"
+            ></textarea>
+
+            <small class="teks-kecil">{{ komentarDraft.length }}/1000 karakter</small>
+
+            <div class="aksi">
+              <button type="submit" class="btn-sekunder" :disabled="sedangKirimUlasan">
+                {{ sedangKirimUlasan ? 'Mengirim...' : 'Kirim Ulasan' }}
+              </button>
+              <button type="button" class="btn-sekunder btn-bahaya" @click="ulasanTerbuka = null">
+                Batal
+              </button>
+            </div>
+          </form>
+
+          <button
+            v-else-if="bisaDiulas(t)"
+            type="button"
+            class="btn-sekunder"
+            @click="bukaFormUlasan(t)"
+          >
+            Beri Ulasan
+          </button>
         </article>
       </div>
     </section>
@@ -145,4 +237,41 @@ const aksi = async (item, nama) => {
 .btn-sekunder { padding: 8px 14px; border: 1px solid #a95530; border-radius: 8px; background: transparent; color: #a95530; font: inherit; font-size: 0.82rem; font-weight: 600; cursor: pointer; }
 .btn-sekunder:hover { background: #f6eee4; }
 .btn-bahaya { border-color: #c98b7a; color: #8a2f18; }
+.form-ulasan {
+  display: grid;
+  gap: 10px;
+  width: 100%;
+  padding: 16px;
+  background: #faf5ed;
+  border: 1px solid #e6dccb;
+  border-radius: 10px;
+}
+.form-ulasan > strong { font-size: 0.92rem; }
+.pilihan-rating { display: flex; gap: 5px; }
+.bintang {
+  padding: 2px 5px;
+  border: 0;
+  background: transparent;
+  color: #c9bca9;
+  font-size: 1.8rem;
+  cursor: pointer;
+}
+.bintang.dipilih { color: #e3a52f; }
+.form-ulasan textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px;
+  border: 1px solid #dfd3c0;
+  border-radius: 8px;
+  background: #fffdf9;
+  color: #241e1a;
+  font: inherit;
+  font-size: 0.85rem;
+  resize: vertical;
+}
+.form-ulasan textarea:focus {
+  outline: 2px solid #a95530;
+  outline-offset: 1px;
+}
+.btn-sekunder:disabled { opacity: 0.6; cursor: not-allowed; }
 </style>

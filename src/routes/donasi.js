@@ -92,11 +92,11 @@ router.post("/", wajibLogin, batasAjukan, async (req, res, next) => {
     if (!Number.isInteger(bukuId) || bukuId < 1)
       throw galat(400, "DATA_TIDAK_VALID", "Pilih buku yang ingin diminta.");
     if (alasan.length < 5 || alasan.length > 500)
-      throw galat(400, "DATA_TIDAK_VALID", "Alasan/kebutuhan harus 5–500 karakter.");
+      throw galat(400, "DATA_TIDAK_VALID", "Alasan/kebutuhan harus 5â€“500 karakter.");
 
     const id = await denganTransaksi(async (k) => {
       const { rows } = await k.query(
-        "SELECT id, pemilik_id, tipe, status, status_verifikasi FROM buku WHERE id = $1 FOR UPDATE",
+        "SELECT id, pemilik_id, judul, tipe, status, status_verifikasi FROM buku WHERE id = $1 FOR UPDATE",
         [bukuId]
       );
       const b = rows[0];
@@ -126,6 +126,12 @@ router.post("/", wajibLogin, batasAjukan, async (req, res, next) => {
           "UPDATE permintaan_donasi SET status = 'menunggu', alasan = $1, book_point_id = $2, dibuat_pada = NOW() WHERE id = $3",
           [alasan, bookPointId, lama.rows[0].id]
         );
+
+        await k.query(
+          "INSERT INTO notifikasi (pengguna_id, judul, pesan, jenis, referensi_id, tautan) VALUES ($1, $2, $3, $4, $5, $6)",
+          [b.pemilik_id, "Permintaan donasi baru", `Ada pengguna yang mengajukan kembali permintaan untuk buku "${b.judul}".`, "donasi_baru", lama.rows[0].id, "/donasi"]
+        );
+
         return lama.rows[0].id;
       }
 
@@ -133,8 +139,15 @@ router.post("/", wajibLogin, batasAjukan, async (req, res, next) => {
         "INSERT INTO permintaan_donasi (buku_id, peminta_id, alasan, book_point_id) VALUES ($1, $2, $3, $4) RETURNING id",
         [bukuId, req.pengguna.id, alasan, bookPointId]
       );
+
+      await k.query(
+        "INSERT INTO notifikasi (pengguna_id, judul, pesan, jenis, referensi_id, tautan) VALUES ($1, $2, $3, $4, $5, $6)",
+        [b.pemilik_id, "Permintaan donasi baru", `Ada pengguna yang mengajukan permintaan untuk buku "${b.judul}".`, "donasi_baru", baru.rows[0].id, "/donasi"]
+      );
+
       return baru.rows[0].id;
     });
+
 
     const { rows } = await pool.query(`${SELECT_DONASI} WHERE d.id = $1`, [id]);
     res.status(201).json({ data: denganPeran(rows[0], req.pengguna.id) });
@@ -151,7 +164,7 @@ async function ubahStatus(req, res, next, aturan) {
 
     await denganTransaksi(async (k) => {
       const { rows } = await k.query(
-        `SELECT d.*, b.pemilik_id
+        `SELECT d.*, b.pemilik_id, b.judul AS buku_judul
          FROM permintaan_donasi d JOIN buku b ON b.id = d.buku_id
          WHERE d.id = $1 FOR UPDATE OF d`,
         [id]
@@ -172,6 +185,7 @@ async function ubahStatus(req, res, next, aturan) {
       const buku = await k.query("SELECT id, status FROM buku WHERE id = $1 FOR UPDATE", [d.buku_id]);
       await aturan.jalankan(k, d, buku.rows[0]);
     });
+
 
     const { rows } = await pool.query(`${SELECT_DONASI} WHERE d.id = $1`, [id]);
     res.json({ data: denganPeran(rows[0], req.pengguna.id) });
@@ -194,10 +208,23 @@ router.patch("/:id/setujui", wajibLogin, (req, res, next) =>
         throw galat(409, "TIDAK_TERSEDIA", "Buku ini sudah tidak tersedia.");
       await k.query("UPDATE buku SET status = 'diproses' WHERE id = $1", [d.buku_id]);
       await setStatus(k, d.id, "disetujui");
+
       await k.query(
-        "UPDATE permintaan_donasi SET status = 'ditolak' WHERE buku_id = $1 AND status = 'menunggu' AND id <> $2",
+        "INSERT INTO notifikasi (pengguna_id, judul, pesan, jenis, referensi_id, tautan) VALUES ($1, $2, $3, $4, $5, $6)",
+        [d.peminta_id, "Permintaan donasi disetujui", `Permintaan untuk buku "${d.buku_judul}" telah disetujui oleh donatur.`, "donasi_disetujui", d.id, "/donasi"]
+      );
+
+      const pengajuanDitolak = await k.query(
+        "UPDATE permintaan_donasi SET status = 'ditolak' WHERE buku_id = $1 AND status = 'menunggu' AND id <> $2 RETURNING id, peminta_id",
         [d.buku_id, d.id]
       );
+
+      for (const pengajuan of pengajuanDitolak.rows) {
+        await k.query(
+          "INSERT INTO notifikasi (pengguna_id, judul, pesan, jenis, referensi_id, tautan) VALUES ($1, $2, $3, $4, $5, $6)",
+          [pengajuan.peminta_id, "Permintaan donasi ditolak", `Permintaan buku "${d.buku_judul}" ditolak karena telah disetujui untuk pengguna lain.`, "donasi_ditolak", pengajuan.id, "/donasi"]
+        );
+      }
     },
   })
 );
@@ -207,7 +234,14 @@ router.patch("/:id/tolak", wajibLogin, (req, res, next) =>
     peranBoleh: (p) => p === "pemilik",
     pesanDilarang: "Hanya pemberi donasi yang bisa menolak.",
     dari: ["menunggu"],
-    jalankan: (k, d) => setStatus(k, d.id, "ditolak"),
+    async jalankan(k, d) {
+      await setStatus(k, d.id, "ditolak");
+
+      await k.query(
+        "INSERT INTO notifikasi (pengguna_id, judul, pesan, jenis, referensi_id, tautan) VALUES ($1, $2, $3, $4, $5, $6)",
+        [d.peminta_id, "Permintaan donasi ditolak", `Permintaan untuk buku "${d.buku_judul}" ditolak oleh donatur.`, "donasi_ditolak", d.id, "/donasi"]
+      );
+    },
   })
 );
 
@@ -221,6 +255,13 @@ router.patch("/:id/batal", wajibLogin, (req, res, next) =>
       if (d.status === "disetujui")
         await k.query("UPDATE buku SET status = 'tersedia' WHERE id = $1 AND status = 'diproses'", [d.buku_id]);
       await setStatus(k, d.id, "dibatalkan");
+
+      const penerima = d.peminta_id === req.pengguna.id ? d.pemilik_id : d.peminta_id;
+
+      await k.query(
+        "INSERT INTO notifikasi (pengguna_id, judul, pesan, jenis, referensi_id, tautan) VALUES ($1, $2, $3, $4, $5, $6)",
+        [penerima, "Permintaan donasi dibatalkan", `Permintaan donasi untuk buku "${d.buku_judul}" telah dibatalkan oleh pihak lainnya.`, "donasi_dibatalkan", d.id, "/donasi"]
+      );
     },
   })
 );
@@ -235,6 +276,18 @@ router.patch("/:id/selesai", wajibLogin, (req, res, next) =>
       await k.query("UPDATE buku SET status = 'selesai' WHERE id = $1", [d.buku_id]);
       await setStatus(k, d.id, "selesai");
       await k.query("UPDATE pengguna SET poin = poin + $1 WHERE id = $2", [POIN_DONATUR, d.pemilik_id]);
+
+      for (const penggunaId of [d.pemilik_id, d.peminta_id]) {
+        const pesan = penggunaId === d.pemilik_id
+          ? `Donasi buku "${d.buku_judul}" telah selesai. Kamu memperoleh +${POIN_DONATUR} Book Point.`
+          : `Donasi buku "${d.buku_judul}" telah selesai. Buku telah diserahkan oleh donatur.`;
+
+        await k.query(
+          "INSERT INTO notifikasi (pengguna_id, judul, pesan, jenis, referensi_id, tautan) VALUES ($1, $2, $3, $4, $5, $6)",
+          [penggunaId, "Donasi selesai", pesan, "donasi_selesai", d.id, "/donasi"]
+        );
+      }
+
     },
   })
 );

@@ -86,7 +86,7 @@ router.post("/", batasAjukan, async (req, res, next) => {
     const id = await denganTransaksi(async (k) => {
       // Kunci kedua baris buku (urut id agar tidak saling tunggu) selama proses
       const { rows } = await k.query(
-        `SELECT id, pemilik_id, tipe, status, status_verifikasi
+        `SELECT id, pemilik_id, judul, tipe, status, status_verifikasi
          FROM buku WHERE id = ANY($1::int[]) ORDER BY id FOR UPDATE`,
         [[diminta, ditawarkan]]
       );
@@ -123,6 +123,7 @@ router.post("/", batasAjukan, async (req, res, next) => {
          VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
         [diminta, ditawarkan, req.pengguna.id, bDiminta.pemilik_id, pesan, bookPointId]
       );
+      await k.query('INSERT INTO notifikasi (pengguna_id, judul, pesan, jenis, referensi_id, tautan) VALUES ($1, $2, $3, $4, $5, $6)', [bDiminta.pemilik_id, "Pengajuan pertukaran baru", "Ada pengajuan pertukaran buku " + bDiminta.judul + " dengan buku " + bTawar.judul + ".", "pertukaran_baru", baru.rows[0].id, "/pesanan"]);
       return baru.rows[0].id;
     });
 
@@ -156,7 +157,7 @@ async function ubahStatus(req, res, next, aturan) {
 
       // kunci kedua buku
       const buku = await k.query(
-        "SELECT id, status FROM buku WHERE id = ANY($1::int[]) ORDER BY id FOR UPDATE",
+        "SELECT id, judul, status FROM buku WHERE id = ANY($1::int[]) ORDER BY id FOR UPDATE",
         [[t.buku_diminta_id, t.buku_ditawarkan_id]]
       );
       await aturan.jalankan(k, t, buku.rows);
@@ -186,12 +187,33 @@ router.patch("/:id/setujui", (req, res, next) =>
       const ids = [t.buku_diminta_id, t.buku_ditawarkan_id];
       await setStatusBuku(k, ids, "diproses");
       await setStatus(k, t.id, "disetujui");
+
+      const judulDiminta = buku.find((b) => b.id === t.buku_diminta_id)?.judul ?? "buku";
       await k.query(
+        "INSERT INTO notifikasi (pengguna_id, judul, pesan, jenis, referensi_id, tautan) VALUES ($1, $2, $3, $4, $5, $6)",
+        [t.peminta_id, "Pertukaran disetujui", `Pengajuan pertukaran untuk buku "${judulDiminta}" telah disetujui.`, "pertukaran_disetujui", t.id, "/pesanan"]
+      );
+      const pengajuanDitolak = await k.query(
         `UPDATE pertukaran SET status = 'ditolak'
          WHERE status = 'menunggu' AND id <> $1
-           AND (buku_diminta_id = ANY($2::int[]) OR buku_ditawarkan_id = ANY($2::int[]))`,
+           AND (buku_diminta_id = ANY($2::int[]) OR buku_ditawarkan_id = ANY($2::int[]))
+         RETURNING id, peminta_id`,
         [t.id, ids]
       );
+
+      for (const pengajuan of pengajuanDitolak.rows) {
+        await k.query(
+          "INSERT INTO notifikasi (pengguna_id, judul, pesan, jenis, referensi_id, tautan) VALUES ($1, $2, $3, $4, $5, $6)",
+          [
+            pengajuan.peminta_id,
+            "Pengajuan pertukaran ditolak",
+            "Pengajuan pertukaranmu ditolak karena salah satu buku telah disetujui untuk pengguna lain.",
+            "pertukaran_ditolak",
+            pengajuan.id,
+            "/pesanan",
+          ]
+        );
+      }
     },
   })
 );
@@ -201,7 +223,15 @@ router.patch("/:id/tolak", (req, res, next) =>
     peranBoleh: (p) => p === "pemilik",
     pesanDilarang: "Hanya pemilik buku yang diminta yang bisa menolak.",
     dari: ["menunggu"],
-    jalankan: (k, t) => setStatus(k, t.id, "ditolak"),
+    async jalankan(k, t, buku) {
+      await setStatus(k, t.id, "ditolak");
+
+      const judulDiminta = buku.find((b) => b.id === t.buku_diminta_id)?.judul ?? "buku";
+      await k.query(
+        "INSERT INTO notifikasi (pengguna_id, judul, pesan, jenis, referensi_id, tautan) VALUES ($1, $2, $3, $4, $5, $6)",
+        [t.peminta_id, "Pertukaran ditolak", `Pengajuan pertukaran untuk buku "${judulDiminta}" ditolak oleh pemiliknya.`, "pertukaran_ditolak", t.id, "/pesanan"]
+      );
+    },
   })
 );
 
@@ -211,13 +241,21 @@ router.patch("/:id/batal", (req, res, next) =>
     peranBoleh: (p, status) => p === "peminta" || status === "disetujui",
     pesanDilarang: "Kamu tidak bisa membatalkan pengajuan ini.",
     dari: ["menunggu", "disetujui"],
-    async jalankan(k, t) {
+    async jalankan(k, t, buku) {
       if (t.status === "disetujui")
         await k.query(
           "UPDATE buku SET status = 'tersedia' WHERE id = ANY($1::int[]) AND status = 'diproses'",
           [[t.buku_diminta_id, t.buku_ditawarkan_id]]
         );
       await setStatus(k, t.id, "dibatalkan");
+
+      const penerima = t.peminta_id === req.pengguna.id ? t.pemilik_id : t.peminta_id;
+      const judulDiminta = buku.find((b) => b.id === t.buku_diminta_id)?.judul ?? "buku";
+
+      await k.query(
+        "INSERT INTO notifikasi (pengguna_id, judul, pesan, jenis, referensi_id, tautan) VALUES ($1, $2, $3, $4, $5, $6)",
+        [penerima, "Pertukaran dibatalkan", `Pengajuan pertukaran untuk buku "${judulDiminta}" telah dibatalkan oleh pihak lainnya.`, "pertukaran_dibatalkan", t.id, "/pesanan"]
+      );
     },
   })
 );
@@ -228,13 +266,27 @@ router.patch("/:id/selesai", (req, res, next) =>
     peranBoleh: () => true,
     pesanDilarang: "",
     dari: ["disetujui"],
-    async jalankan(k, t) {
+    async jalankan(k, t, buku) {
       await setStatusBuku(k, [t.buku_diminta_id, t.buku_ditawarkan_id], "selesai");
       await setStatus(k, t.id, "selesai");
       await k.query("UPDATE pengguna SET poin = poin + $1 WHERE id = ANY($2::int[])", [
         POIN_PER_PERTUKARAN,
         [t.peminta_id, t.pemilik_id],
       ]);
+
+      for (const penggunaId of [t.peminta_id, t.pemilik_id]) {
+        await k.query(
+          "INSERT INTO notifikasi (pengguna_id, judul, pesan, jenis, referensi_id, tautan) VALUES ($1, $2, $3, $4, $5, $6)",
+          [
+            penggunaId,
+            "Pertukaran selesai",
+            `Pertukaran buku telah selesai. Kamu memperoleh +${POIN_PER_PERTUKARAN} Book Point.`,
+            "pertukaran_selesai",
+            t.id,
+            "/pesanan",
+          ]
+        );
+      }
     },
   })
 );

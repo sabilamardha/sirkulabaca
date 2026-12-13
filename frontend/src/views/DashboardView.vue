@@ -2,11 +2,13 @@
 import { computed, onMounted, ref } from 'vue';
 import { RouterLink } from 'vue-router';
 import { ambilRingkasan, gantiPassword, ubahProfil } from '../api/dashboard.js';
+import { ambilUlasanPengguna } from '../api/ulasan.js';
 import { bukuSaya, hapusBuku, labelHarga } from '../api/buku.js';
 import { penggunaSaatIni, perbaruiPengguna, segarkanPengguna } from '../stores/auth.js';
 
 const tabAktif = ref('ringkasan');
 const ringkasan = ref(null);
+const reputasi = ref(null);
 const bukuku = ref([]);
 const pesanError = ref('');
 const pesanSukses = ref('');
@@ -79,10 +81,14 @@ const muatRingkasan = async () => {
 const muatBuku = async () => {
   bukuku.value = await bukuSaya();
 };
+const muatUlasan = async () => {
+  const hasil = await ambilUlasanPengguna(penggunaSaatIni.value.id);
+  reputasi.value = hasil.data;
+};
 
 onMounted(
   lapor(async () => {
-    await Promise.all([muatRingkasan(), muatBuku(), segarkanPengguna()]);
+    await Promise.all([muatRingkasan(), muatBuku(), segarkanPengguna(), muatUlasan()]);
   })
 );
 
@@ -185,7 +191,7 @@ const simpanSandi = lapor(async () => {
               <li v-for="a in ringkasan.aktivitas" :key="`${a.jenis}-${a.id}`">
                 <div>
                   <strong>{{ a.judul }}</strong>
-                  <span class="redup">{{ JENIS[a.jenis] }} · {{ PERAN[a.peran] }} · {{ tanggal(a.dibuat_pada) }}</span>
+                  <span class="redup">{{ JENIS[a.jenis] }} &#183; {{ PERAN[a.peran] }} &#183; {{ tanggal(a.dibuat_pada) }}</span>
                 </div>
                 <span class="badge" :class="`status-${a.status}`">{{ a.status }}</span>
               </li>
@@ -217,7 +223,7 @@ const simpanSandi = lapor(async () => {
           <img :src="b.foto" :alt="b.judul" />
           <div class="info">
             <strong>{{ b.judul }}</strong>
-            <span class="redup">{{ b.penulis }} · {{ b.tipe.toUpperCase() }} · {{ labelHarga(b) }}</span>
+            <span class="redup">{{ b.penulis }} &#183; {{ b.tipe.toUpperCase() }} &#183; {{ labelHarga(b) }}</span>
             <span class="baris-badge">
               <span class="badge" :class="`verif-${b.status_verifikasi}`">{{ LABEL_VERIFIKASI[b.status_verifikasi] }}</span>
               <span class="badge netral">{{ b.status }}</span>
@@ -237,7 +243,47 @@ const simpanSandi = lapor(async () => {
     </section>
 
     <!-- PROFIL -->
-    <div v-else class="dua-kolom">
+    <div v-else class="susun">
+      <section class="panel panel-reputasi">
+        <h2>Reputasi Pengguna</h2>
+
+        <template v-if="reputasi">
+          <div class="ringkasan-reputasi">
+            <div class="nilai-rating">
+              <strong>{{ reputasi.ringkasan.rata_rata_rating }}</strong>
+              <span>&#9733; dari 5</span>
+            </div>
+            <div class="jumlah-ulasan">
+              <strong>{{ reputasi.ringkasan.jumlah_ulasan }}</strong>
+              <span>Ulasan diterima</span>
+            </div>
+          </div>
+
+          <h3>Ulasan Terbaru</h3>
+          <p v-if="!reputasi.ulasan.length" class="redup">
+            Belum ada ulasan dari pengguna lain.
+          </p>
+
+          <ul v-else class="daftar-ulasan">
+            <li v-for="u in reputasi.ulasan" :key="u.id">
+              <div class="ulasan-head">
+                <strong>{{ u.nama_pengulas }}</strong>
+                <span class="rating-ulasan"><span v-for="nilai in u.rating" :key="nilai">&#9733;</span></span>
+              </div>
+              <p v-if="u.komentar">{{ u.komentar }}</p>
+              <p v-else class="redup">Tidak ada komentar.</p>
+              <small class="redup">
+                {{ { transaksi: 'Jual beli', pertukaran: 'Pertukaran buku', donasi: 'Donasi' }[u.jenis_aktivitas] }}
+                &#183; {{ tanggal(u.dibuat_pada) }}
+              </small>
+            </li>
+          </ul>
+        </template>
+
+        <p v-else class="redup">Memuat reputasi pengguna...</p>
+      </section>
+
+      <div class="dua-kolom">
       <form class="panel form" @submit.prevent="simpanProfil">
         <h2>Data Profil</h2>
         <label>
@@ -271,6 +317,7 @@ const simpanSandi = lapor(async () => {
         </label>
         <button type="submit" class="btn-utama" :disabled="sedangSimpan">Ganti Password</button>
       </form>
+      </div>
     </div>
   </div>
 </template>
@@ -340,4 +387,48 @@ const simpanSandi = lapor(async () => {
 @media (max-width: 860px) {
   .dua-kolom { grid-template-columns: minmax(0, 1fr); }
 }
+
+.panel-reputasi { display: grid; gap: 16px; }
+.panel-reputasi h2, .panel-reputasi h3 { margin: 0; }
+.panel-reputasi h3 { font-size: 0.95rem; }
+.ringkasan-reputasi {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+.nilai-rating, .jumlah-ulasan {
+  display: grid;
+  gap: 3px;
+  min-width: 130px;
+  padding: 14px 18px;
+  border: 1px solid #e6dccb;
+  border-radius: 10px;
+  background: #fff;
+}
+.nilai-rating strong { color: #a95530; font-size: 1.8rem; }
+.nilai-rating span { color: #e3a52f; font-size: 0.85rem; }
+.jumlah-ulasan strong { font-size: 1.5rem; color: #a95530; }
+.jumlah-ulasan span { color: #6b5e53; font-size: 0.8rem; }
+.daftar-ulasan {
+  display: grid;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.daftar-ulasan li {
+  display: grid;
+  gap: 6px;
+  padding: 14px 0;
+  border-top: 1px solid #eee6d9;
+}
+.ulasan-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+.rating-ulasan { color: #e3a52f; letter-spacing: 2px; }
+.daftar-ulasan p { margin: 0; font-size: 0.88rem; line-height: 1.5; }
+.daftar-ulasan small { font-size: 0.75rem; }
 </style>

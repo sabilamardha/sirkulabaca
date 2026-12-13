@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, writeFile, unlink } from "node:fs/promises";
 import path from "node:path";
 import { pool } from "../db/pool.js";
+import { denganTransaksi } from "../db/transaksi.js";
 import { config } from "../config.js";
 import { wajibLogin, opsionalLogin, hanyaAdmin } from "../middleware/auth.js";
 
@@ -192,13 +193,13 @@ router.post("/", wajibLogin, batasUnggah, unggah.single("foto"), async (req, res
     const lokasi = String(b.lokasi ?? "").trim();
     const kategoriId = Number(b.kategori_id);
 
-    if (judul.length < 2 || judul.length > 200) throw galat(400, "DATA_TIDAK_VALID", "Judul harus 2–200 karakter.");
-    if (penulis.length < 2 || penulis.length > 150) throw galat(400, "DATA_TIDAK_VALID", "Penulis harus 2–150 karakter.");
+    if (judul.length < 2 || judul.length > 200) throw galat(400, "DATA_TIDAK_VALID", "Judul harus 2â€“200 karakter.");
+    if (penulis.length < 2 || penulis.length > 150) throw galat(400, "DATA_TIDAK_VALID", "Penulis harus 2â€“150 karakter.");
     if (deskripsi && deskripsi.length > 1000) throw galat(400, "DATA_TIDAK_VALID", "Deskripsi maksimal 1000 karakter.");
     if (!KONDISI.includes(kondisi)) throw galat(400, "DATA_TIDAK_VALID", "Kondisi buku tidak valid.");
     if (!TIPE.includes(tipe)) throw galat(400, "DATA_TIDAK_VALID", "Jenis layanan tidak valid.");
     if (!Number.isInteger(kategoriId) || kategoriId < 1) throw galat(400, "DATA_TIDAK_VALID", "Pilih kategori buku.");
-    if (lokasi.length < 2 || lokasi.length > 80) throw galat(400, "DATA_TIDAK_VALID", "Lokasi harus 2–80 karakter.");
+    if (lokasi.length < 2 || lokasi.length > 80) throw galat(400, "DATA_TIDAK_VALID", "Lokasi harus 2â€“80 karakter.");
     if (!req.file) throw galat(400, "DATA_TIDAK_VALID", "Foto buku wajib diunggah.");
 
     let harga = null;
@@ -221,6 +222,140 @@ router.post("/", wajibLogin, batasUnggah, unggah.single("foto"), async (req, res
   } catch (err) {
     if (namaFoto) await hapusFoto(`/uploads/${namaFoto}`); // batalkan foto bila gagal
     if (err.code === "23503") return next(galat(400, "DATA_TIDAK_VALID", "Kategori tidak ditemukan."));
+    next(err);
+  }
+});
+
+
+// ---------- PATCH /api/buku/:id (edit buku milik sendiri atau admin) ----------
+router.patch("/:id", wajibLogin, batasUnggah, unggah.single("foto"), async (req, res, next) => {
+  let namaFotoBaru = null;
+  let fotoLama = null;
+
+  try {
+    const id = bacaId(req.params.id);
+    const b = req.body ?? {};
+
+    const judul = String(b.judul ?? "").trim();
+    const penulis = String(b.penulis ?? "").trim();
+    const deskripsi = String(b.deskripsi ?? "").trim() || null;
+    const kondisi = String(b.kondisi ?? "");
+    const tipe = String(b.tipe ?? "");
+    const lokasi = String(b.lokasi ?? "").trim();
+    const kategoriId = Number(b.kategori_id);
+
+    if (judul.length < 2 || judul.length > 200)
+      throw galat(400, "DATA_TIDAK_VALID", "Judul harus 2-200 karakter.");
+    if (penulis.length < 2 || penulis.length > 150)
+      throw galat(400, "DATA_TIDAK_VALID", "Penulis harus 2-150 karakter.");
+    if (deskripsi && deskripsi.length > 1000)
+      throw galat(400, "DATA_TIDAK_VALID", "Deskripsi maksimal 1000 karakter.");
+    if (!KONDISI.includes(kondisi))
+      throw galat(400, "DATA_TIDAK_VALID", "Kondisi buku tidak valid.");
+    if (!TIPE.includes(tipe))
+      throw galat(400, "DATA_TIDAK_VALID", "Jenis layanan tidak valid.");
+    if (!Number.isInteger(kategoriId) || kategoriId < 1)
+      throw galat(400, "DATA_TIDAK_VALID", "Pilih kategori buku.");
+    if (lokasi.length < 2 || lokasi.length > 80)
+      throw galat(400, "DATA_TIDAK_VALID", "Lokasi harus 2-80 karakter.");
+
+    let harga = null;
+
+    if (tipe === "jual") {
+      harga = Number(b.harga);
+      if (!Number.isInteger(harga) || harga < 1000 || harga > MAKS_HARGA)
+        throw galat(400, "DATA_TIDAK_VALID", "Harga harus angka bulat antara Rp 1.000 dan Rp 10.000.000.");
+    }
+
+    // Simpan foto baru terlebih dahulu jika pengguna memilih foto pengganti.
+    if (req.file) {
+      namaFotoBaru = await simpanFoto(req.file.buffer);
+    }
+
+    const hasil = await denganTransaksi(async (k) => {
+      // Kunci baris buku agar tidak diedit bersamaan dengan proses transaksi.
+      const { rows } = await k.query(
+        "SELECT pemilik_id, status, foto_url FROM buku WHERE id = $1 FOR UPDATE",
+        [id]
+      );
+
+      const buku = rows[0];
+
+      if (!buku)
+        throw galat(404, "NOT_FOUND", "Buku tidak ditemukan.");
+
+      if (buku.pemilik_id !== req.pengguna.id && req.pengguna.peran !== "admin")
+        throw galat(403, "DILARANG", "Kamu tidak boleh mengedit buku ini.");
+
+      if (buku.status !== "tersedia")
+        throw galat(409, "BUKU_TIDAK_DAPAT_DIEDIT", "Buku sedang diproses atau sudah selesai sehingga tidak bisa diedit.");
+
+      // Jangan mengubah buku yang masih memiliki pengajuan aktif.
+      const transaksiAktif = await k.query(
+        "SELECT 1 FROM transaksi WHERE buku_id = $1 AND status IN ('menunggu', 'disetujui') LIMIT 1",
+        [id]
+      );
+
+      const pertukaranAktif = await k.query(
+        `SELECT 1 FROM pertukaran
+         WHERE (buku_diminta_id = $1 OR buku_ditawarkan_id = $1)
+         AND status IN ('menunggu', 'disetujui') LIMIT 1`,
+        [id]
+      );
+
+      const donasiAktif = await k.query(
+        "SELECT 1 FROM permintaan_donasi WHERE buku_id = $1 AND status IN ('menunggu', 'disetujui') LIMIT 1",
+        [id]
+      );
+
+      if (transaksiAktif.rowCount || pertukaranAktif.rowCount || donasiAktif.rowCount)
+        throw galat(409, "PENGAJUAN_AKTIF", "Buku masih memiliki pengajuan aktif. Selesaikan atau batalkan pengajuan terlebih dahulu.");
+
+      fotoLama = buku.foto_url;
+
+      const fotoUrl = namaFotoBaru
+        ? `/uploads/${namaFotoBaru}`
+        : buku.foto_url;
+
+      await k.query(
+        `UPDATE buku
+         SET kategori_id = $1,
+             judul = $2,
+             penulis = $3,
+             deskripsi = $4,
+             kondisi = $5,
+             tipe = $6,
+             harga = $7,
+             lokasi = $8,
+             foto_url = $9,
+             status_verifikasi = 'menunggu'
+         WHERE id = $10`,
+        [kategoriId, judul, penulis, deskripsi, kondisi, tipe, harga, lokasi, fotoUrl, id]
+      );
+
+      const diperbarui = await k.query(
+        `${SELECT_BUKU} WHERE b.id = $1`,
+        [id]
+      );
+
+      return diperbarui.rows[0];
+    });
+
+    // Hapus foto lama hanya setelah perubahan database berhasil.
+    if (namaFotoBaru && fotoLama) {
+      await hapusFoto(fotoLama);
+    }
+
+    res.json({ data: hasil });
+  } catch (err) {
+    // Jika proses gagal, hapus foto baru agar tidak menjadi file yatim.
+    if (namaFotoBaru) {
+      await hapusFoto(`/uploads/${namaFotoBaru}`);
+    }
+
+    if (err.code === "23503")
+      return next(galat(400, "DATA_TIDAK_VALID", "Kategori tidak ditemukan."));
+
     next(err);
   }
 });
@@ -264,14 +399,42 @@ router.patch("/:id/verifikasi", wajibLogin, hanyaAdmin, async (req, res, next) =
     if (!["disetujui", "ditolak"].includes(status))
       throw galat(400, "DATA_TIDAK_VALID", "Status harus 'disetujui' atau 'ditolak'.");
 
-    const { rowCount } = await pool.query(
-      "UPDATE buku SET status_verifikasi = $1 WHERE id = $2",
-      [status, id]
-    );
-    if (!rowCount) throw galat(404, "NOT_FOUND", "Buku tidak ditemukan.");
+    const hasil = await denganTransaksi(async (k) => {
+      const { rows } = await k.query(
+        "SELECT pemilik_id, judul FROM buku WHERE id = $1 FOR UPDATE",
+        [id]
+      );
 
-    const { rows } = await pool.query(`${SELECT_BUKU} WHERE b.id = $1`, [id]);
-    res.json({ data: rows[0] });
+      const buku = rows[0];
+      if (!buku) throw galat(404, "NOT_FOUND", "Buku tidak ditemukan.");
+
+      await k.query(
+        "UPDATE buku SET status_verifikasi = $1 WHERE id = $2",
+        [status, id]
+      );
+
+      const judulNotifikasi = status === "disetujui"
+        ? "Buku disetujui admin"
+        : "Buku ditolak admin";
+
+      const pesanNotifikasi = status === "disetujui"
+        ? `Buku "${buku.judul}" telah disetujui dan dapat ditampilkan di katalog.`
+        : `Buku "${buku.judul}" ditolak dalam proses verifikasi admin. Silakan periksa kembali informasi buku.`;
+
+      await k.query(
+        "INSERT INTO notifikasi (pengguna_id, judul, pesan, jenis, referensi_id, tautan) VALUES ($1, $2, $3, $4, $5, $6)",
+        [buku.pemilik_id, judulNotifikasi, pesanNotifikasi, `buku_${status}`, id, "/jual-buku"]
+      );
+
+      const diperbarui = await k.query(
+        `${SELECT_BUKU} WHERE b.id = $1`,
+        [id]
+      );
+
+      return diperbarui.rows[0];
+    });
+
+    res.json({ data: hasil });
   } catch (err) {
     next(err);
   }

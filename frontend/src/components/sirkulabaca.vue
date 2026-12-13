@@ -1,7 +1,8 @@
-<script setup>
+﻿<script setup>
 import { RouterLink, useRouter } from 'vue-router';
 import { sudahLogin, penggunaSaatIni, adalahAdmin, logout } from '../stores/auth.js';
 import logoSirkula from '../assets/logo-sirkulabaca.jpg';
+import NotifikasiBell from './NotifikasiBell.vue';
 
 const router = useRouter();
 const keluar = () => {
@@ -31,6 +32,7 @@ const keluar = () => {
 
       <div v-if="sudahLogin" class="akun-area">
         <RouterLink to="/pesanan" class="akun-tautan">Pesanan</RouterLink>
+        <NotifikasiBell />
         <RouterLink v-if="adalahAdmin" to="/admin" class="akun-tautan">Admin</RouterLink>
         <RouterLink to="/dashboard" class="akun-nama">
           {{ penggunaSaatIni.nama }}

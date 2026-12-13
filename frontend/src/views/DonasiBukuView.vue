@@ -4,6 +4,7 @@ import { RouterLink } from 'vue-router';
 import { ambilBuku } from '../api/buku.js';
 import { ambilStatistikDonasi, donasiSaya, mintaDonasi, ubahDonasi } from '../api/donasi.js';
 import { ambilBookPoint } from '../api/bookPoint.js';
+import { ambilUlasanBelum, kirimUlasanDonasi } from '../api/ulasan.js';
 import { sudahLogin, penggunaSaatIni } from '../stores/auth.js';
 
 const cari = ref('');
@@ -15,6 +16,11 @@ const keluar = ref([]);
 const tabAktif = ref('masuk');
 const pesanError = ref('');
 const pesanSukses = ref('');
+const ulasanBelum = ref([]);
+const ulasanTerbuka = ref(null);
+const ratingDraft = ref(5);
+const komentarDraft = ref('');
+const sedangKirimUlasan = ref(false);
 
 // Jendela "Minta Buku"
 const bukuDiminta = ref(null);
@@ -58,11 +64,48 @@ const muatStatistik = async () => {
 const muatPermintaan = async () => {
   if (!sudahLogin.value) return;
   try {
-    const data = await donasiSaya();
+    const [data, ulasan] = await Promise.all([
+      donasiSaya(),
+      ambilUlasanBelum(),
+    ]);
     masuk.value = data.masuk;
     keluar.value = data.keluar;
+    ulasanBelum.value = ulasan.data.filter((item) => item.jenis === 'donasi');
   } catch (err) {
     pesanError.value = err.message;
+  }
+};
+
+const bisaDiulas = (donasi) =>
+  donasi.status === 'selesai' &&
+  ulasanBelum.value.some((item) => item.aktivitas_id === donasi.id);
+
+const bukaFormUlasan = (donasi) => {
+  ulasanTerbuka.value = donasi.id;
+  ratingDraft.value = 5;
+  komentarDraft.value = '';
+  pesanError.value = '';
+  pesanSukses.value = '';
+};
+
+const kirimUlasan = async (donasi) => {
+  pesanError.value = '';
+  pesanSukses.value = '';
+  sedangKirimUlasan.value = true;
+
+  try {
+    await kirimUlasanDonasi(donasi.id, {
+      rating: ratingDraft.value,
+      komentar: komentarDraft.value,
+    });
+
+    ulasanTerbuka.value = null;
+    pesanSukses.value = 'Ulasan donasi berhasil dikirim.';
+    await muatPermintaan();
+  } catch (err) {
+    pesanError.value = err.message;
+  } finally {
+    sedangKirimUlasan.value = false;
   }
 };
 
@@ -199,8 +242,8 @@ const aksi = async (item, nama) => {
               <img :src="item.foto" :alt="item.judul" class="mini-foto" />
               <div>
                 <strong>{{ item.judul }}</strong>
-                <p>{{ item.penulis }} · Kondisi: {{ item.kondisi }}</p>
-                <small>Pemberi: {{ item.penjual }} · {{ item.lokasi }}</small>
+                <p>{{ item.penulis }} &#183; Kondisi: {{ item.kondisi }}</p>
+                <small>Pemberi: {{ item.penjual }} &#183; {{ item.lokasi }}</small>
               </div>
             </div>
             <div class="item-aksi">
@@ -257,13 +300,62 @@ const aksi = async (item, nama) => {
               <button type="button" class="btn-sekunder btn-bahaya" @click="aksi(d, 'batal')">Batalkan</button>
             </template>
           </div>
+
+          <form
+            v-if="bisaDiulas(d) && ulasanTerbuka === d.id"
+            class="form-ulasan"
+            @submit.prevent="kirimUlasan(d)"
+          >
+            <strong>Beri ulasan untuk donasi ini</strong>
+            <p class="teks-kecil">Bagaimana pengalamanmu dengan pengguna ini?</p>
+
+            <div class="pilihan-rating" aria-label="Pilih rating">
+              <button
+                v-for="nilai in [1, 2, 3, 4, 5]"
+                :key="nilai"
+                type="button"
+                class="bintang"
+                :class="{ dipilih: nilai <= ratingDraft }"
+                :aria-label="`${nilai} bintang`"
+                :aria-pressed="ratingDraft === nilai"
+                @click="ratingDraft = nilai"
+              >&#9733;</button>
+            </div>
+
+            <textarea
+              v-model="komentarDraft"
+              maxlength="1000"
+              rows="3"
+              placeholder="Tulis pengalamanmu (opsional, maksimal 1.000 karakter)"
+            ></textarea>
+
+            <small class="teks-kecil">{{ komentarDraft.length }}/1000 karakter</small>
+
+            <div class="item-aksi">
+              <button type="submit" class="btn-sekunder" :disabled="sedangKirimUlasan">
+                {{ sedangKirimUlasan ? 'Mengirim...' : 'Kirim Ulasan' }}
+              </button>
+              <button type="button" class="btn-sekunder btn-bahaya" @click="ulasanTerbuka = null">
+                Batal
+              </button>
+            </div>
+          </form>
+
+          <button
+            v-else-if="bisaDiulas(d)"
+            type="button"
+            class="btn-sekunder"
+            @click="bukaFormUlasan(d)"
+          >
+            Beri Ulasan
+          </button>
         </article>
       </div>
     </section>
 
     <div v-if="bukuDiminta" class="modal-backdrop" @click.self="bukuDiminta = null">
       <form class="modal-card" @submit.prevent="kirimPermintaan">
-        <button type="button" class="modal-close" aria-label="Tutup" @click="bukuDiminta = null">✕</button>
+        <button type="button" class="modal-close" aria-label="Tutup" @click="bukuDiminta = null">&#215;</button>
         <h2>Minta Buku Donasi</h2>
         <p class="teks-kecil">
           Kamu meminta <strong>{{ bukuDiminta.judul }}</strong> dari {{ bukuDiminta.penjual }}.
@@ -352,4 +444,41 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px
   .donasi-grid { grid-template-columns: minmax(0, 1fr); }
   .daftar-head input { max-width: none; }
 }
+.form-ulasan {
+  display: grid;
+  gap: 10px;
+  width: 100%;
+  padding: 16px;
+  background: #faf5ed;
+  border: 1px solid #e6dccb;
+  border-radius: 10px;
+}
+.form-ulasan > strong { font-size: 0.92rem; }
+.pilihan-rating { display: flex; gap: 5px; }
+.bintang {
+  padding: 2px 5px;
+  border: 0;
+  background: transparent;
+  color: #c9bca9;
+  font-size: 1.8rem;
+  cursor: pointer;
+}
+.bintang.dipilih { color: #e3a52f; }
+.form-ulasan textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px;
+  border: 1px solid #dfd3c0;
+  border-radius: 8px;
+  background: #fffdf9;
+  color: #241e1a;
+  font: inherit;
+  font-size: 0.85rem;
+  resize: vertical;
+}
+.form-ulasan textarea:focus {
+  outline: 2px solid #a95530;
+  outline-offset: 1px;
+}
+.form-ulasan button:disabled { opacity: 0.6; cursor: not-allowed; }
 </style>

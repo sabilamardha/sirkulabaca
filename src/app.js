@@ -13,6 +13,8 @@ import bookPointRouter from "./routes/book-point.js";
 import transaksiRouter from "./routes/transaksi.js";
 import adminRouter from "./routes/admin.js";
 import dashboardRouter from "./routes/dashboard.js";
+import notifikasiRouter from "./routes/notifikasi.js";
+import ulasanRouter from "./routes/ulasan.js";
 import { config } from "./config.js";
 import { tanganiError, routeTidakDitemukan } from "./middleware/error-handler.js";
 
@@ -59,6 +61,8 @@ app.use("/api/book-point", bookPointRouter);
 app.use("/api/transaksi", transaksiRouter);
 app.use("/api/admin", adminRouter);
 app.use("/api/dashboard", dashboardRouter);
+app.use("/api/notifikasi", notifikasiRouter);
+app.use("/api/ulasan", ulasanRouter);
 
 app.use("/api", routeTidakDitemukan);
 
