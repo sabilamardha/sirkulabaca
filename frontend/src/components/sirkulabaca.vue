@@ -1,13 +1,22 @@
 <script setup>
+import { ref } from 'vue';
 import { RouterLink, useRouter } from 'vue-router';
 import { sudahLogin, penggunaSaatIni, adalahAdmin, logout } from '../stores/auth.js';
 import logoSirkula from '../assets/logo-sirkulabaca.jpg';
 import NotifikasiBell from './NotifikasiBell.vue';
 
 const router = useRouter();
-const keluar = () => {
-  logout();
-  router.push('/');
+const sedangKeluar = ref(false);
+
+const keluar = async () => {
+  if (sedangKeluar.value) return;
+  sedangKeluar.value = true;
+  try {
+    await logout();
+    await router.push('/');
+  } finally {
+    sedangKeluar.value = false;
+  }
 };
 </script>
 
@@ -28,7 +37,7 @@ const keluar = () => {
         <RouterLink to="/tukar-buku" class="nav-link">Tukar Buku</RouterLink>
         <RouterLink to="/donasi" class="nav-link">Donasi</RouterLink>
         <RouterLink to="/book-point" class="nav-link">Book Point</RouterLink>
-        <RouterLink to="/tentang" class="nav-link">Tim</RouterLink>
+        <RouterLink v-if="!sudahLogin" to="/tentang" class="nav-link">Tim</RouterLink>
       </nav>
 
       <div v-if="sudahLogin" class="akun-area">
@@ -40,7 +49,14 @@ const keluar = () => {
           {{ penggunaSaatIni.nama }}
           <span class="akun-poin">{{ penggunaSaatIni.poin }} poin</span>
         </RouterLink>
-        <button type="button" class="btn-login" @click="keluar">Logout</button>
+        <button
+          type="button"
+          class="btn-login"
+          :disabled="sedangKeluar"
+          @click="keluar"
+        >
+          {{ sedangKeluar ? 'Keluar...' : 'Logout' }}
+        </button>
       </div>
       <RouterLink v-else to="/login" class="btn-login">Login</RouterLink>
     </div>
@@ -129,6 +145,11 @@ const keluar = () => {
 
 .btn-login:hover {
   background: #a95530;
+}
+
+.btn-login:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
 }
 
 .akun-area {

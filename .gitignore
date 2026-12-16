@@ -20,3 +20,6 @@ Thumbs.db
 # Foto buku yang diunggah pengguna
 uploads/*
 !uploads/.gitkeep
+# Database backups
+backups/
+*.dump
