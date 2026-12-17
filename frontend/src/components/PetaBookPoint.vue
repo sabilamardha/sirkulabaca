@@ -91,11 +91,35 @@ const fokusKeTitik = (id) => {
 
 onMounted(() => {
   map = L.map(wadahPeta.value, { scrollWheelZoom: false }).setView([-0.55, 100.45], 9);
-  L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
-    subdomains: 'abcd',
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions" target="_blank" rel="noopener noreferrer">CARTO</a>',
-    maxZoom: 20,
-  }).addTo(map);
+
+  const esriLayer = L.tileLayer(
+    'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+    {
+      attribution: 'Tiles &copy; Esri',
+      maxZoom: 19,
+    }
+  );
+
+  const cartoFallback = L.tileLayer(
+    'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png',
+    {
+      subdomains: 'abcd',
+      attribution:
+        '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions" target="_blank" rel="noopener noreferrer">CARTO</a>',
+      maxZoom: 20,
+    }
+  );
+
+  let fallbackAktif = false;
+  esriLayer.on('tileerror', () => {
+    if (!fallbackAktif && map) {
+      fallbackAktif = true;
+      map.removeLayer(esriLayer);
+      cartoFallback.addTo(map);
+    }
+  });
+
+  esriLayer.addTo(map);
   layerGroup = L.layerGroup().addTo(map);
   renderMarker();
 });
