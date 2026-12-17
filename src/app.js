@@ -31,8 +31,15 @@ app.use(
   helmet({
     contentSecurityPolicy: {
       directives: {
-        // blob: dipakai pratinjau foto sebelum diunggah; tile OSM dipakai peta Book Point
-        "img-src": ["'self'", "data:", "blob:", "https://*.tile.openstreetmap.org"],
+        // blob: dipakai pratinjau foto sebelum diunggah; domain tile dipakai peta Book Point
+        "img-src": [
+          "'self'",
+          "data:",
+          "blob:",
+          "https://*.tile.openstreetmap.org",
+          "https://*.arcgisonline.com",
+          "https://*.basemaps.cartocdn.com",
+        ],
         // di localhost (http) browser tertentu gagal memuat aset bila dipaksa https
         "upgrade-insecure-requests": config.produksi ? [] : null,
       },
