@@ -10,12 +10,17 @@ import {
 
 const router = useRouter();
 
+const wrapperRef = ref(null);
+const tombolRef = ref(null);
+const panelRef = ref(null);
+
 const terbuka = ref(false);
 const daftar = ref([]);
 const jumlah = ref(0);
 const memuat = ref(false);
 const sedangMemproses = ref(false);
 const pesanError = ref('');
+const gayaPanel = ref({});
 
 let intervalPembaruan = null;
 
@@ -25,6 +30,29 @@ const formatWaktu = (waktu) => {
     dateStyle: 'short',
     timeStyle: 'short'
   }).format(new Date(waktu));
+};
+
+const hitungPosisiPanel = () => {
+  const tombolEl = tombolRef.value;
+  if (!tombolEl) return;
+
+  const rect = tombolEl.getBoundingClientRect();
+  const margin = 12;
+  const lebarPanel = Math.min(370, window.innerWidth - margin * 2);
+
+  // Ratakan sisi kanan panel dengan sisi kanan tombol, lalu kunci di dalam viewport
+  const left = Math.max(
+    margin,
+    Math.min(rect.right - lebarPanel, window.innerWidth - lebarPanel - margin)
+  );
+
+  gayaPanel.value = {
+    position: 'fixed',
+    top: `${rect.bottom + 10}px`,
+    left: `${left}px`,
+    width: `${lebarPanel}px`,
+    right: 'auto'
+  };
 };
 
 const perbaruiJumlah = async () => {
@@ -53,7 +81,10 @@ const muatNotifikasi = async () => {
 
 const bukaPanel = async () => {
   terbuka.value = !terbuka.value;
-  if (terbuka.value) await muatNotifikasi();
+  if (terbuka.value) {
+    hitungPosisiPanel();
+    await muatNotifikasi();
+  }
 };
 
 const bacaSemua = async () => {
@@ -96,21 +127,43 @@ const perbaruiSaatAktif = () => {
   if (!document.hidden) perbaruiJumlah();
 };
 
+const tanganiKlikLuar = (event) => {
+  if (!terbuka.value) return;
+  const target = event.target;
+  const diDalamWrapper = wrapperRef.value?.contains(target);
+  const diDalamPanel = panelRef.value?.contains(target);
+
+  if (!diDalamWrapper && !diDalamPanel) {
+    terbuka.value = false;
+  }
+};
+
+const tanganiResizeAtauScroll = () => {
+  if (terbuka.value) hitungPosisiPanel();
+};
+
 onMounted(() => {
   perbaruiJumlah();
   intervalPembaruan = window.setInterval(perbaruiJumlah, 30000);
   document.addEventListener('visibilitychange', perbaruiSaatAktif);
+  document.addEventListener('click', tanganiKlikLuar);
+  window.addEventListener('resize', tanganiResizeAtauScroll);
+  window.addEventListener('scroll', tanganiResizeAtauScroll, true);
 });
 
 onUnmounted(() => {
   if (intervalPembaruan) window.clearInterval(intervalPembaruan);
   document.removeEventListener('visibilitychange', perbaruiSaatAktif);
+  document.removeEventListener('click', tanganiKlikLuar);
+  window.removeEventListener('resize', tanganiResizeAtauScroll);
+  window.removeEventListener('scroll', tanganiResizeAtauScroll, true);
 });
 </script>
 
 <template>
-  <div class="notifikasi-wrapper">
+  <div ref="wrapperRef" class="notifikasi-wrapper">
     <button
+      ref="tombolRef"
       type="button"
       class="notifikasi-tombol"
       aria-label="Buka notifikasi"
@@ -132,49 +185,56 @@ onUnmounted(() => {
       </span>
     </button>
 
-    <section v-if="terbuka" class="notifikasi-panel">
-      <div class="notifikasi-header">
-        <strong>Notifikasi</strong>
-        <button
-          type="button"
-          class="notifikasi-baca-semua"
-          :disabled="sedangMemproses || jumlah === 0"
-          @click="bacaSemua"
-        >
-          Tandai semua dibaca
-        </button>
-      </div>
+    <Teleport to="body">
+      <section
+        v-if="terbuka"
+        ref="panelRef"
+        class="notifikasi-panel"
+        :style="gayaPanel"
+      >
+        <div class="notifikasi-header">
+          <strong>Notifikasi</strong>
+          <button
+            type="button"
+            class="notifikasi-baca-semua"
+            :disabled="sedangMemproses || jumlah === 0"
+            @click="bacaSemua"
+          >
+            Tandai semua dibaca
+          </button>
+        </div>
 
-      <p v-if="pesanError" class="notifikasi-error">
-        {{ pesanError }}
-      </p>
+        <p v-if="pesanError" class="notifikasi-error">
+          {{ pesanError }}
+        </p>
 
-      <div v-if="memuat" class="notifikasi-kosong">
-        Memuat notifikasi...
-      </div>
+        <div v-if="memuat" class="notifikasi-kosong">
+          Memuat notifikasi...
+        </div>
 
-      <div v-else-if="daftar.length === 0" class="notifikasi-kosong">
-        Belum ada notifikasi.
-      </div>
+        <div v-else-if="daftar.length === 0" class="notifikasi-kosong">
+          Belum ada notifikasi.
+        </div>
 
-      <div v-else class="notifikasi-daftar">
-        <button
-          v-for="item in daftar"
-          :key="item.id"
-          type="button"
-          class="notifikasi-item"
-          :class="{ 'belum-dibaca': !item.dibaca }"
-          @click="bukaNotifikasi(item)"
-        >
-          <span class="notifikasi-titik" v-if="!item.dibaca"></span>
-          <span class="notifikasi-isi">
-            <strong>{{ item.judul }}</strong>
-            <span>{{ item.pesan }}</span>
-            <small>{{ formatWaktu(item.dibuat_pada) }}</small>
-          </span>
-        </button>
-      </div>
-    </section>
+        <div v-else class="notifikasi-daftar">
+          <button
+            v-for="item in daftar"
+            :key="item.id"
+            type="button"
+            class="notifikasi-item"
+            :class="{ 'belum-dibaca': !item.dibaca }"
+            @click="bukaNotifikasi(item)"
+          >
+            <span class="notifikasi-titik" v-if="!item.dibaca"></span>
+            <span class="notifikasi-isi">
+              <strong>{{ item.judul }}</strong>
+              <span>{{ item.pesan }}</span>
+              <small>{{ formatWaktu(item.dibuat_pada) }}</small>
+            </span>
+          </button>
+        </div>
+      </section>
+    </Teleport>
   </div>
 </template>
 
@@ -224,11 +284,7 @@ onUnmounted(() => {
 }
 
 .notifikasi-panel {
-  position: absolute;
-  top: calc(100% + 12px);
-  right: 0;
-  z-index: 50;
-  width: min(370px, calc(100vw - 30px));
+  z-index: 9999;
   max-height: 440px;
   display: flex;
   flex-direction: column;
@@ -265,6 +321,7 @@ onUnmounted(() => {
 
 .notifikasi-daftar {
   overflow-y: auto;
+  overflow-x: hidden;
 }
 
 .notifikasi-item {
@@ -299,10 +356,12 @@ onUnmounted(() => {
 
 .notifikasi-isi {
   min-width: 0;
+  flex: 1;
   display: flex;
   flex-direction: column;
   gap: 5px;
   color: #493a30;
+  overflow-wrap: anywhere;
 }
 
 .notifikasi-isi strong {
@@ -329,11 +388,5 @@ onUnmounted(() => {
 
 .notifikasi-error {
   color: #b42318;
-}
-
-@media (max-width: 480px) {
-  .notifikasi-panel {
-    right: -65px;
-  }
 }
 </style>
